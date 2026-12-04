@@ -1,0 +1,6 @@
+{
+  "name": "奇奇莫拉",
+  "description": "日系暖纸感贴身女仆伴侣聊天应用，支持女仆装与居家私服双立绘无痕换装、自有后端 REST/SSE 实时对话、9 项观察手账状态联动与本地演示模式。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

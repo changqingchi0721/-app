@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">奇奇莫拉</string>
+    <string name="character_name">奇奇莫拉</string>
+    <string name="welcome_quote">主人在外面呀……奇奇莫拉一直在这里等您。</string>
+    <string name="welcome_subtitle">轻点下方输入框开始聊天，或随时展开观察手账看看奇奇莫拉现在的状态。</string>
+    <string name="thinking_hint">奇奇莫拉正在想呢…</string>
+    <string name="input_placeholder">和奇奇莫拉说点什么…</string>
+    <string name="mode_chat">日常女仆</string>
+    <string name="mode_entertainment">轻松私服</string>
+    <string name="outfit_maid_label">经典女仆装</string>
+    <string name="outfit_casual_label">居家白裙私服</string>
+    <string name="drawer_title">奇奇莫拉观察手账</string>
+    <string name="drawer_section_state">当前状态</string>
+    <string name="drawer_section_controls">贴身控制</string>
+    <string name="drawer_section_usage">今日用量</string>
+    <string name="settings_title">连接与配对设置</string>
+    <string name="demo_mode_badge">本地演示模式</string>
+    <string name="connected_badge">已连接</string>
+    <string name="reconnecting_badge">重连中…</string>
+    <string name="cd_toggle_autoplay">切换语音自动播放</string>
+    <string name="cd_open_drawer">打开观察手账抽屉</string>
+    <string name="cd_close_drawer">关闭观察手账抽屉</string>
+    <string name="cd_pick_image">从相册选择图片</string>
+    <string name="cd_send_message">发送消息</string>
+    <string name="cd_remove_image">移除已选图片</string>
+    <string name="cd_play_audio">播放或暂停语音</string>
+    <string name="cd_toggle_stage">展开或收起立绘展台</string>
+    <string name="cd_preview_outfit">预览另一套服装</string>
+    <string name="cd_character_avatar">奇奇莫拉头像</string>
+    <string name="cd_character_sprite">奇奇莫拉全身立绘</string>
+    <string name="cd_open_settings">打开连接设置</string>
+    <string name="cd_close_preview">关闭大图预览</string>
+</resources>
