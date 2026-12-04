@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -81,10 +84,13 @@ fun ObservationNotebookDrawer(
     blushActive: Boolean,
     statusState: KikimoraStatusState,
     mode: AppMode,
+    isSwitchingMode: Boolean,
+    canSwitchMode: Boolean,
     draftEnabled: Boolean,
     autoPlayVoice: Boolean,
     ttsAvailable: Boolean,
     petScale: Float,
+    dragInteractionEnabled: Boolean,
     piModel: PiModelConfig,
     usage: UsageSummary,
     connectionStatus: ConnectionStatus,
@@ -95,6 +101,7 @@ fun ObservationNotebookDrawer(
     onSetDraftEnabled: (Boolean) -> Unit,
     onSetAutoPlayVoice: (Boolean) -> Unit,
     onSetPetScale: (Float) -> Unit,
+    onSetDragInteractionEnabled: (Boolean) -> Unit,
     onResetPetPosition: () -> Unit,
     onSelectPiModel: (PiModelPreset) -> Unit,
     onClearEntertainmentSession: () -> Unit,
@@ -164,6 +171,67 @@ fun ObservationNotebookDrawer(
                                 contentDescription = stringResource(R.string.cd_close_drawer),
                                 tint = colors.narrationText
                             )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isSwitchingMode) "正在切换模式…" else "对话模式",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.warmBrownTitle
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.creamSurface,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(4.dp).selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AppMode.entries.forEach { target ->
+                                val selected = mode == target
+                                val shape = RoundedCornerShape(10.dp)
+                                Surface(
+                                    shape = shape,
+                                    color = if (selected) colors.userBubble else colors.creamSurface,
+                                    border = if (selected) {
+                                        BorderStroke(1.dp, colors.sakuraAccent.copy(alpha = 0.6f))
+                                    } else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(shape)
+                                        .selectable(
+                                            selected = selected,
+                                            enabled = canSwitchMode,
+                                            role = Role.RadioButton,
+                                            onClick = { onSwitchMode(target) }
+                                        )
+                                        .testTag("mode_segment_${target.wireValue}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = target.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.warmBrownTitle
+                                        )
+                                        Text(
+                                            text = target.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.narrationText
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -318,7 +386,7 @@ fun ObservationNotebookDrawer(
                         }
                     }
 
-                    // 3. Unified Controls Hub (Mode, Draft, Pi Model, Pet Scale/Reset, Auto-play Voice)
+                    // 3. Unified Controls Hub (Draft, Pi Model, Pet Scale/Reset, Auto-play Voice)
                     NotebookSectionHeader(title = stringResource(R.string.drawer_section_controls))
 
                     Surface(
@@ -331,64 +399,6 @@ fun ObservationNotebookDrawer(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            // Mode segmented toggle
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "陪伴模式与默认服装",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.narrationText
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.creamSurface,
-                                    border = BorderStroke(1.dp, colors.cardBorder),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        AppMode.entries.forEach { target ->
-                                            val selected = mode == target
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (selected) colors.postcardSurface else colors.creamSurface,
-                                                border = if (selected) {
-                                                    BorderStroke(1.dp, colors.sakuraAccent.copy(alpha = 0.45f))
-                                                } else {
-                                                    null
-                                                },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onSwitchMode(target) }
-                                                    .testTag("mode_segment_${target.wireValue}")
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally
-                                                ) {
-                                                    Text(
-                                                        text = target.label,
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        color = if (selected) colors.warmBrownTitle else colors.narrationText
-                                                    )
-                                                    Text(
-                                                        text = target.wireValue,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = colors.narrationText.copy(alpha = 0.7f)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
-
                             // <draft> switch
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -438,7 +448,7 @@ fun ObservationNotebookDrawer(
                                     Text(
                                         text = when {
                                             connectionStatus == ConnectionStatus.DEMO ->
-                                                "演示模式无合成音频，连上 V3 后自动播报"
+                                                "演示回复使用预先合成的语音"
                                             ttsAvailable -> "电脑 TTS 就绪 · 每段回复自动播放一次"
                                             else -> "收到真实 audio_url 时生效，关闭仍可手动点播"
                                         },
@@ -462,6 +472,44 @@ fun ObservationNotebookDrawer(
 
                             HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
 
+                            // Drag interaction mode toggle (off = large stage by default)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "桌宠拖曳互动",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkText
+                                    )
+                                    Text(
+                                        text = if (dragInteractionEnabled) {
+                                            "已开启小窗桌宠 · 可拎起、拖曳与甩飞"
+                                        } else {
+                                            "平常默认大屏互动 · 单点爪印、双击部位即可反应"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.narrationText
+                                    )
+                                }
+                                Switch(
+                                    checked = dragInteractionEnabled,
+                                    onCheckedChange = onSetDragInteractionEnabled,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = colors.postcardSurface,
+                                        checkedTrackColor = colors.sakuraAccent,
+                                        uncheckedThumbColor = colors.postcardSurface,
+                                        uncheckedTrackColor = colors.cardBorder,
+                                        uncheckedBorderColor = colors.cardBorder
+                                    ),
+                                    modifier = Modifier.testTag("drag_interaction_switch")
+                                )
+                            }
+
+                            HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
+
                             // Pet Size Slider & Reset Position
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
@@ -470,7 +518,7 @@ fun ObservationNotebookDrawer(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "立绘大小",
+                                        text = if (dragInteractionEnabled) "桌宠立绘大小" else "大屏立绘比例",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = colors.inkText
                                     )
@@ -491,27 +539,29 @@ fun ObservationNotebookDrawer(
                                     ),
                                     modifier = Modifier.testTag("pet_scale_slider")
                                 )
-                                OutlinedButton(
-                                    onClick = onResetPetPosition,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, colors.cardBorder),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("reset_pet_position_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.RestartAlt,
-                                        contentDescription = null,
-                                        tint = colors.warmBrownTitle,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "立绘位置复位",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.warmBrownTitle
-                                    )
+                                if (dragInteractionEnabled) {
+                                    OutlinedButton(
+                                        onClick = onResetPetPosition,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("reset_pet_position_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.RestartAlt,
+                                            contentDescription = null,
+                                            tint = colors.warmBrownTitle,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "立绘位置复位",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.warmBrownTitle
+                                        )
+                                    }
                                 }
                             }
 

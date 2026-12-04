@@ -61,7 +61,7 @@ class PetMotionControllerUnitTest {
     }
 
     @Test
-    fun `pickup airborne flick midair catch landing and reset stay within viewport bounds`() {
+    fun `grab crosses the wall freely and only a released throw collides`() {
         val controller = PetMotionController(FakePetAssetProvider())
         controller.updateBounds(
             viewportWidthPx = 1080f,
@@ -73,15 +73,14 @@ class PetMotionControllerUnitTest {
         val defaultX = controller.state.value.offsetX
         val defaultY = controller.state.value.offsetY
 
-        // 1. Grab -> drag -> clamp inside [0..780, 0..1180]
         controller.onGrabStart()
         assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
         assertEquals(PetMotionController.ACTION_PICKUP, controller.state.value.activeActionId)
 
-        controller.onDragDelta(-2000f, -2000f)
+        controller.onDragTo(-80f, -55f)
         assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
-        assertEquals(0f, controller.state.value.offsetX, 0.01f)
-        assertEquals(0f, controller.state.value.offsetY, 0.01f)
+        assertEquals(-80f, controller.state.value.offsetX, 0.01f)
+        assertEquals(-55f, controller.state.value.offsetY, 0.01f)
 
         // 2. Fast flick enters inertial flight and bounces within safe bounds
         controller.onDragRelease(velocityXPxPerSec = 1900f, velocityYPxPerSec = -600f)
@@ -95,22 +94,17 @@ class PetMotionControllerUnitTest {
 
         // 3. Catch mid-air stops flight velocity and returns to grab state
         controller.onGrabStart()
-        assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
+        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
+        assertEquals(PetMotionController.ACTION_AIRBORNE_LOOP, controller.state.value.activeActionId)
         assertEquals(0f, controller.state.value.velocityX, 0.001f)
         assertEquals(0f, controller.state.value.velocityY, 0.001f)
 
-        // 4. Slow release above floor falls to floor, lands, and settles to idle
-        controller.onDragDelta(100f, 100f)
+        // Slow release plays the outro at the drop point, as on desktop.
+        controller.onDragTo(100f, 250f)
         controller.onDragRelease(velocityXPxPerSec = 40f, velocityYPxPerSec = 20f)
-        assertEquals(PetMotionPhase.THROWN_FLIGHT, controller.state.value.motionPhase)
-
-        var steps = 0
-        while (controller.state.value.motionPhase == PetMotionPhase.THROWN_FLIGHT && steps < 400) {
-            controller.stepPhysics(0.016f)
-            steps++
-        }
         assertEquals(PetMotionPhase.LANDING, controller.state.value.motionPhase)
-        assertEquals(1180f, controller.state.value.offsetY, 0.01f)
+        assertEquals(100f, controller.state.value.offsetX, 0.01f)
+        assertEquals(250f, controller.state.value.offsetY, 0.01f)
 
         controller.finishLanding()
         assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
@@ -135,11 +129,13 @@ class PetMotionControllerUnitTest {
 
         val ears = controller.onDoubleTap(300f * 0.48f, 400f * 0.07f, StageOutfit.MAID)
         assertEquals(PetBodyPart.EARS, ears?.part)
-        assertTrue(controller.state.value.blushActive)
         assertEquals(PetMotionPhase.PART_REACTION, controller.state.value.motionPhase)
+        assertNull(controller.onDoubleTap(144f, 58f, StageOutfit.CASUAL))
+        controller.finishReactionOrAction()
 
         val head = controller.onDoubleTap(300f * 0.48f, 400f * 0.145f, StageOutfit.CASUAL)
         assertEquals(PetBodyPart.HEAD, head?.part)
+        controller.finishReactionOrAction()
 
         val tail = controller.onDoubleTap(300f * 0.76f, 400f * 0.62f, StageOutfit.MAID)
         assertEquals(PetBodyPart.TAIL, tail?.part)
@@ -154,7 +150,7 @@ class PetMotionControllerUnitTest {
         controller.updateBounds(1000f, 1500f, 300f, 400f)
 
         controller.onGrabStart()
-        controller.onDragDelta(20f, -30f)
+        controller.onDragTo(20f, 80f)
         controller.enqueueReplyActions(turnId = "turn-7", actions = listOf("greet", "curtsy"))
         assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
         assertEquals(listOf("greet", "curtsy"), controller.state.value.pendingReplyActions)
@@ -168,6 +164,53 @@ class PetMotionControllerUnitTest {
         controller.enqueueReplyActions(turnId = "turn-7", actions = listOf("greet"))
         controller.finishReactionOrAction()
         assertEquals("curtsy", controller.state.value.activeActionId)
+
+        controller.finishReactionOrAction()
+        assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
+    }
+
+    @Test
+    fun `drag follows the pointer during pickup and transitions to the airborne loop`() {
+        val controller = PetMotionController(FakePetAssetProvider())
+        controller.updateBounds(1000f, 1500f, 300f, 400f)
+        val startY = controller.state.value.offsetY
+
+        controller.onGrabStart()
+        controller.onDragTo(0f, startY - 100f)
+        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
+        assertEquals(PetMotionController.ACTION_PICKUP, controller.state.value.activeActionId)
+        assertEquals(startY - 100f, controller.state.value.offsetY, 0.01f)
+
+        controller.finishPickup()
+        assertEquals(PetMotionController.ACTION_AIRBORNE_LOOP, controller.state.value.activeActionId)
+    }
+
+    @Test
+    fun `air damping depends on elapsed time and desktop toss caps the whole velocity vector`() {
+        fun thrownPet() = PetMotionController(FakePetAssetProvider()).apply {
+            updateBounds(1600f, 2400f, 300f, 400f)
+            onGrabStart()
+            onDragTo(500f, 500f)
+            onDragRelease(3500f, -3500f)
+        }
+        val normal = thrownPet()
+        val slowerDisplay = thrownPet()
+        assertEquals(950f, kotlin.math.hypot(normal.state.value.velocityX, normal.state.value.velocityY), 0.01f)
+        repeat(10) { normal.stepPhysics(0.016f) }
+        repeat(5) { slowerDisplay.stepPhysics(0.032f) }
+        assertEquals(normal.state.value.velocityX, slowerDisplay.state.value.velocityX, 0.01f)
+    }
+
+    @Test
+    fun `repeated reply actions each get a distinct playback run`() {
+        val controller = PetMotionController(FakePetAssetProvider())
+        controller.enqueueReplyActions("turn-repeat", listOf("greet", "greet"))
+        val first = controller.state.value
+
+        controller.finishReactionOrAction()
+        val second = controller.state.value
+        assertEquals(first.activeActionId, second.activeActionId)
+        assertEquals(first.actionRunId + 1, second.actionRunId)
 
         controller.finishReactionOrAction()
         assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)

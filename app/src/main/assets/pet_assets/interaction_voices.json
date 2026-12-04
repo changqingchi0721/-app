@@ -1,0 +1,1192 @@
+{
+  "ear_twitch": [
+    {
+      "id": "22-1",
+      "text": "唔……耳朵稍微有一点敏感，不过是主人的话就可以。",
+      "weight": 1,
+      "duration": 4.09,
+      "is_interjection": false,
+      "resource": "pet_voice_ear_twitch_01"
+    },
+    {
+      "id": "22-2",
+      "text": "被主人这样轻轻揉着耳朵，身体都有点软下来了……喵。",
+      "weight": 1,
+      "duration": 5.04,
+      "is_interjection": false,
+      "resource": "pet_voice_ear_twitch_02"
+    },
+    {
+      "id": "22-3",
+      "text": "主人的手指很温暖，揉耳朵的时候感觉很舒服。",
+      "weight": 1,
+      "duration": 4.87,
+      "is_interjection": false,
+      "resource": "pet_voice_ear_twitch_03"
+    },
+    {
+      "id": "22-I1",
+      "text": "喵！",
+      "weight": 4,
+      "duration": 0.93,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_twitch_04"
+    },
+    {
+      "id": "22-I2",
+      "text": "唔……",
+      "weight": 4,
+      "duration": 0.58,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_twitch_05"
+    },
+    {
+      "id": "22-I3",
+      "text": "呀……",
+      "weight": 3,
+      "duration": 0.91,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_twitch_06"
+    },
+    {
+      "id": "pure4a-07",
+      "text": "呀……唔嗯……",
+      "weight": 4,
+      "duration": 2.0,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_twitch_07"
+    },
+    {
+      "id": "pure4a-08",
+      "text": "唔喵，呜……",
+      "weight": 4,
+      "duration": 1.16,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_twitch_08"
+    }
+  ],
+  "ear_wiggle": [
+    {
+      "id": "4a21-互动_耳朵晃呀晃-F1",
+      "text": "耳朵忍不住动了动，因为听到了主人的声音。",
+      "weight": 1,
+      "duration": 3.06,
+      "is_interjection": false,
+      "resource": "pet_voice_ear_wiggle_01"
+    },
+    {
+      "id": "4a21-互动_耳朵晃呀晃-F2",
+      "text": "被主人摸耳朵的时候，心情也会变得很好喵。",
+      "weight": 1,
+      "duration": 3.61,
+      "is_interjection": false,
+      "resource": "pet_voice_ear_wiggle_02"
+    },
+    {
+      "id": "4a21-互动_耳朵晃呀晃-I1",
+      "text": "嗯♪",
+      "weight": 4,
+      "duration": 0.62,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_wiggle_03"
+    },
+    {
+      "id": "4a21-互动_耳朵晃呀晃-I2",
+      "text": "喵……",
+      "weight": 3,
+      "duration": 0.65,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_wiggle_04"
+    },
+    {
+      "id": "4a21-互动_耳朵晃呀晃-I3",
+      "text": "呐……",
+      "weight": 3,
+      "duration": 0.66,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_wiggle_05"
+    },
+    {
+      "id": "pure4a-09",
+      "text": "嗯哼，唔～",
+      "weight": 4,
+      "duration": 0.96,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_wiggle_06"
+    },
+    {
+      "id": "pure4a-10",
+      "text": "咪呜～嗯……",
+      "weight": 4,
+      "duration": 1.08,
+      "is_interjection": true,
+      "resource": "pet_voice_ear_wiggle_07"
+    }
+  ],
+  "head_pat": [
+    {
+      "id": "23-1",
+      "text": "很喜欢主人手心的温度，忍不住想轻轻蹭一蹭。",
+      "weight": 1,
+      "duration": 3.7,
+      "is_interjection": false,
+      "resource": "pet_voice_head_pat_01"
+    },
+    {
+      "id": "23-2",
+      "text": "被主人摸头的时候，总觉得特别安心……喵。",
+      "weight": 1,
+      "duration": 3.64,
+      "is_interjection": false,
+      "resource": "pet_voice_head_pat_02"
+    },
+    {
+      "id": "23-3",
+      "text": "只要主人愿意，随时都可以这样摸摸我的头。",
+      "weight": 1,
+      "duration": 3.23,
+      "is_interjection": false,
+      "resource": "pet_voice_head_pat_03"
+    },
+    {
+      "id": "23-I1",
+      "text": "唔嗯……",
+      "weight": 4,
+      "duration": 0.71,
+      "is_interjection": true,
+      "resource": "pet_voice_head_pat_04"
+    },
+    {
+      "id": "23-I2",
+      "text": "喵……",
+      "weight": 4,
+      "duration": 0.66,
+      "is_interjection": true,
+      "resource": "pet_voice_head_pat_05"
+    },
+    {
+      "id": "23-I3",
+      "text": "呼……",
+      "weight": 3,
+      "duration": 0.66,
+      "is_interjection": true,
+      "resource": "pet_voice_head_pat_06"
+    },
+    {
+      "id": "pure4a-11",
+      "text": "唔嗯……嗯哼～",
+      "weight": 4,
+      "duration": 1.64,
+      "is_interjection": true,
+      "resource": "pet_voice_head_pat_07"
+    },
+    {
+      "id": "pure4a-12",
+      "text": "喵呜……唔～",
+      "weight": 4,
+      "duration": 2.36,
+      "is_interjection": true,
+      "resource": "pet_voice_head_pat_08"
+    }
+  ],
+  "headpat_enjoy": [
+    {
+      "id": "24-1",
+      "text": "主人的手法很温柔，让人想一直这样安静地待着。",
+      "weight": 1,
+      "duration": 3.91,
+      "is_interjection": false,
+      "resource": "pet_voice_headpat_enjoy_01"
+    },
+    {
+      "id": "24-2",
+      "text": "像这样被主人安抚着，心里的紧张感全都消失了。",
+      "weight": 1,
+      "duration": 4.09,
+      "is_interjection": false,
+      "resource": "pet_voice_headpat_enjoy_02"
+    },
+    {
+      "id": "24-3",
+      "text": "闭上眼睛感受主人的温度，觉得自己被好好珍惜着呢。",
+      "weight": 1,
+      "duration": 4.08,
+      "is_interjection": false,
+      "resource": "pet_voice_headpat_enjoy_03"
+    },
+    {
+      "id": "24-I1",
+      "text": "呼噜……",
+      "weight": 4,
+      "duration": 1.01,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_enjoy_04"
+    },
+    {
+      "id": "24-I2",
+      "text": "唔……",
+      "weight": 4,
+      "duration": 0.62,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_enjoy_05"
+    },
+    {
+      "id": "24-I3",
+      "text": "喵~",
+      "weight": 3,
+      "duration": 0.62,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_enjoy_06"
+    },
+    {
+      "id": "pure4a-13",
+      "text": "呼……唔嗯……",
+      "weight": 4,
+      "duration": 1.84,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_enjoy_07"
+    },
+    {
+      "id": "pure4a-14",
+      "text": "呼噜……喵呜～",
+      "weight": 4,
+      "duration": 1.84,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_enjoy_08"
+    }
+  ],
+  "headpat_blush": [
+    {
+      "id": "4a21-互动_享受摸头2-F1",
+      "text": "主人的手心暖暖的，想一直这样被摸着头。",
+      "weight": 1,
+      "duration": 3.03,
+      "is_interjection": false,
+      "resource": "pet_voice_headpat_blush_01"
+    },
+    {
+      "id": "4a21-互动_享受摸头2-F2",
+      "text": "靠在主人手底下，感觉整个人都很安心喵。",
+      "weight": 1,
+      "duration": 3.2,
+      "is_interjection": false,
+      "resource": "pet_voice_headpat_blush_02"
+    },
+    {
+      "id": "4a21-互动_享受摸头2-I1",
+      "text": "嗯……",
+      "weight": 4,
+      "duration": 0.63,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_blush_03"
+    },
+    {
+      "id": "4a21-互动_享受摸头2-I2",
+      "text": "呼……",
+      "weight": 4,
+      "duration": 0.67,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_blush_04"
+    },
+    {
+      "id": "4a21-互动_享受摸头2-I3",
+      "text": "喵……",
+      "weight": 3,
+      "duration": 0.65,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_blush_05"
+    },
+    {
+      "id": "pure4a-15",
+      "text": "唔……嗯，呼……",
+      "weight": 4,
+      "duration": 2.24,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_blush_06"
+    },
+    {
+      "id": "pure4a-16",
+      "text": "呼噜噜……咪～",
+      "weight": 4,
+      "duration": 1.44,
+      "is_interjection": true,
+      "resource": "pet_voice_headpat_blush_07"
+    }
+  ],
+  "cute_head_tilt": [
+    {
+      "id": "4a21-情绪_可爱晃脑袋-F1",
+      "text": "只是想这样安安静静地看着主人，不行吗？",
+      "weight": 1,
+      "duration": 3.44,
+      "is_interjection": false,
+      "resource": "pet_voice_cute_head_tilt_01"
+    },
+    {
+      "id": "4a21-情绪_可爱晃脑袋-F2",
+      "text": "主人现在心情好吗？我会一直在这里陪着你的。",
+      "weight": 1,
+      "duration": 3.4,
+      "is_interjection": false,
+      "resource": "pet_voice_cute_head_tilt_02"
+    },
+    {
+      "id": "4a21-情绪_可爱晃脑袋-I1",
+      "text": "嗯？",
+      "weight": 4,
+      "duration": 0.71,
+      "is_interjection": true,
+      "resource": "pet_voice_cute_head_tilt_03"
+    },
+    {
+      "id": "4a21-情绪_可爱晃脑袋-I2",
+      "text": "呐……",
+      "weight": 3,
+      "duration": 0.66,
+      "is_interjection": true,
+      "resource": "pet_voice_cute_head_tilt_04"
+    },
+    {
+      "id": "4a21-情绪_可爱晃脑袋-I3",
+      "text": "唔……",
+      "weight": 3,
+      "duration": 0.58,
+      "is_interjection": true,
+      "resource": "pet_voice_cute_head_tilt_05"
+    },
+    {
+      "id": "pure4a-45",
+      "text": "唔，嗯哼～",
+      "weight": 4,
+      "duration": 1.76,
+      "is_interjection": true,
+      "resource": "pet_voice_cute_head_tilt_06"
+    },
+    {
+      "id": "pure4a-46",
+      "text": "咪呜，喵～",
+      "weight": 4,
+      "duration": 0.92,
+      "is_interjection": true,
+      "resource": "pet_voice_cute_head_tilt_07"
+    }
+  ],
+  "cheek_blush": [
+    {
+      "id": "25-1",
+      "text": "主人的手贴在脸上暖暖的，想再稍微贴近一点点。",
+      "weight": 1,
+      "duration": 3.65,
+      "is_interjection": false,
+      "resource": "pet_voice_cheek_blush_01"
+    },
+    {
+      "id": "25-2",
+      "text": "这样靠在主人的手边，心里就觉得很踏实。",
+      "weight": 1,
+      "duration": 3.21,
+      "is_interjection": false,
+      "resource": "pet_voice_cheek_blush_02"
+    },
+    {
+      "id": "25-3",
+      "text": "稍微撒个娇应该没关系吧……只对主人一个人这样。",
+      "weight": 1,
+      "duration": 3.56,
+      "is_interjection": false,
+      "resource": "pet_voice_cheek_blush_03"
+    },
+    {
+      "id": "25-I1",
+      "text": "喵……",
+      "weight": 4,
+      "duration": 0.66,
+      "is_interjection": true,
+      "resource": "pet_voice_cheek_blush_04"
+    },
+    {
+      "id": "25-I2",
+      "text": "唔嗯……",
+      "weight": 4,
+      "duration": 0.72,
+      "is_interjection": true,
+      "resource": "pet_voice_cheek_blush_05"
+    },
+    {
+      "id": "25-I3",
+      "text": "嗯……",
+      "weight": 3,
+      "duration": 0.37,
+      "is_interjection": true,
+      "resource": "pet_voice_cheek_blush_06"
+    },
+    {
+      "id": "pure4a-17",
+      "text": "嗯……唔嗯～",
+      "weight": 4,
+      "duration": 1.44,
+      "is_interjection": true,
+      "resource": "pet_voice_cheek_blush_07"
+    },
+    {
+      "id": "pure4a-18",
+      "text": "唔喵，嗯～",
+      "weight": 4,
+      "duration": 1.56,
+      "is_interjection": true,
+      "resource": "pet_voice_cheek_blush_08"
+    }
+  ],
+  "cover_face_peek": [
+    {
+      "id": "26-1",
+      "text": "被主人这样碰脸颊，实在是稍微有一点害羞……",
+      "weight": 1,
+      "duration": 3.96,
+      "is_interjection": false,
+      "resource": "pet_voice_cover_face_peek_01"
+    },
+    {
+      "id": "26-2",
+      "text": "脸上好像变热了，请主人先不要靠得这么近看我。",
+      "weight": 1,
+      "duration": 5.57,
+      "is_interjection": false,
+      "resource": "pet_voice_cover_face_peek_02"
+    },
+    {
+      "id": "26-3",
+      "text": "虽然捂住了脸，但还是忍不住想看看主人的表情。",
+      "weight": 1,
+      "duration": 5.31,
+      "is_interjection": false,
+      "resource": "pet_voice_cover_face_peek_03"
+    },
+    {
+      "id": "26-I1",
+      "text": "呀……",
+      "weight": 4,
+      "duration": 0.9,
+      "is_interjection": true,
+      "resource": "pet_voice_cover_face_peek_04"
+    },
+    {
+      "id": "26-I2",
+      "text": "唔……",
+      "weight": 4,
+      "duration": 0.54,
+      "is_interjection": true,
+      "resource": "pet_voice_cover_face_peek_05"
+    },
+    {
+      "id": "26-I3",
+      "text": "啊……",
+      "weight": 3,
+      "duration": 0.88,
+      "is_interjection": true,
+      "resource": "pet_voice_cover_face_peek_06"
+    },
+    {
+      "id": "pure4a-19",
+      "text": "呜……唔，嗯……",
+      "weight": 4,
+      "duration": 1.84,
+      "is_interjection": true,
+      "resource": "pet_voice_cover_face_peek_07"
+    },
+    {
+      "id": "pure4a-20",
+      "text": "唔……咪呜……",
+      "weight": 4,
+      "duration": 2.24,
+      "is_interjection": true,
+      "resource": "pet_voice_cover_face_peek_08"
+    }
+  ],
+  "chin_scratch": [
+    {
+      "id": "27-1",
+      "text": "唔……那里被轻轻挠着的时候，真的很难忍住不放松呢。",
+      "weight": 1,
+      "duration": 3.87,
+      "is_interjection": false,
+      "resource": "pet_voice_chin_scratch_01"
+    },
+    {
+      "id": "27-2",
+      "text": "喉咙好像都快发出呼噜声了，请主人稍微手下留情……",
+      "weight": 1,
+      "duration": 4.12,
+      "is_interjection": false,
+      "resource": "pet_voice_chin_scratch_02"
+    },
+    {
+      "id": "27-3",
+      "text": "被主人这样宠着，感觉自己真的像只小猫一样了……喵。",
+      "weight": 1,
+      "duration": 4.49,
+      "is_interjection": false,
+      "resource": "pet_voice_chin_scratch_03"
+    },
+    {
+      "id": "27-I1",
+      "text": "呼噜……",
+      "weight": 4,
+      "duration": 0.72,
+      "is_interjection": true,
+      "resource": "pet_voice_chin_scratch_04"
+    },
+    {
+      "id": "27-I2",
+      "text": "喵……",
+      "weight": 4,
+      "duration": 0.65,
+      "is_interjection": true,
+      "resource": "pet_voice_chin_scratch_05"
+    },
+    {
+      "id": "27-I3",
+      "text": "唔嗯……",
+      "weight": 3,
+      "duration": 0.56,
+      "is_interjection": true,
+      "resource": "pet_voice_chin_scratch_06"
+    },
+    {
+      "id": "pure4a-21",
+      "text": "唔呼……嗯～",
+      "weight": 4,
+      "duration": 1.56,
+      "is_interjection": true,
+      "resource": "pet_voice_chin_scratch_07"
+    },
+    {
+      "id": "pure4a-22",
+      "text": "呼噜噜，喵～",
+      "weight": 4,
+      "duration": 1.84,
+      "is_interjection": true,
+      "resource": "pet_voice_chin_scratch_08"
+    }
+  ],
+  "paw_gesture": [
+    {
+      "id": "28-1",
+      "text": "这是只给主人一个人看的小小招呼，希望您会喜欢。",
+      "weight": 1,
+      "duration": 3.61,
+      "is_interjection": false,
+      "resource": "pet_voice_paw_gesture_01"
+    },
+    {
+      "id": "28-2",
+      "text": "模仿小猫的样子比划一下……有没有让主人觉得轻松一点？",
+      "weight": 1,
+      "duration": 3.97,
+      "is_interjection": false,
+      "resource": "pet_voice_paw_gesture_02"
+    },
+    {
+      "id": "28-3",
+      "text": "虽然平时要保持端庄，但在主人面前可以稍微软一点点。",
+      "weight": 1,
+      "duration": 4.41,
+      "is_interjection": false,
+      "resource": "pet_voice_paw_gesture_03"
+    },
+    {
+      "id": "28-I1",
+      "text": "喵！",
+      "weight": 4,
+      "duration": 0.53,
+      "is_interjection": true,
+      "resource": "pet_voice_paw_gesture_04"
+    },
+    {
+      "id": "28-I2",
+      "text": "嗯哼。",
+      "weight": 4,
+      "duration": 2.87,
+      "is_interjection": true,
+      "resource": "pet_voice_paw_gesture_05"
+    },
+    {
+      "id": "28-I3",
+      "text": "喵~",
+      "weight": 3,
+      "duration": 0.6,
+      "is_interjection": true,
+      "resource": "pet_voice_paw_gesture_06"
+    },
+    {
+      "id": "pure4a-23",
+      "text": "呐，嗯哼～",
+      "weight": 4,
+      "duration": 1.48,
+      "is_interjection": true,
+      "resource": "pet_voice_paw_gesture_07"
+    },
+    {
+      "id": "pure4a-24",
+      "text": "喵呜，咪～",
+      "weight": 4,
+      "duration": 1.64,
+      "is_interjection": true,
+      "resource": "pet_voice_paw_gesture_08"
+    }
+  ],
+  "heart_hands": [
+    {
+      "id": "3-1",
+      "text": "只要能陪在主人身边，我就觉得很开心了。",
+      "weight": 3,
+      "duration": 3.01,
+      "is_interjection": false,
+      "resource": "pet_voice_heart_hands_01"
+    },
+    {
+      "id": "3-2",
+      "text": "这个手势……是想悄悄告诉主人，我很喜欢您。",
+      "weight": 3,
+      "duration": 3.91,
+      "is_interjection": false,
+      "resource": "pet_voice_heart_hands_02"
+    },
+    {
+      "id": "3-3",
+      "text": "心里总是装着主人的事，稍微有一点不好意思呢。",
+      "weight": 3,
+      "duration": 3.74,
+      "is_interjection": false,
+      "resource": "pet_voice_heart_hands_03"
+    },
+    {
+      "id": "3-I1",
+      "text": "喵……",
+      "weight": 2,
+      "duration": 0.7,
+      "is_interjection": true,
+      "resource": "pet_voice_heart_hands_04"
+    },
+    {
+      "id": "3-I2",
+      "text": "嗯哼。",
+      "weight": 2,
+      "duration": 0.4,
+      "is_interjection": true,
+      "resource": "pet_voice_heart_hands_05"
+    },
+    {
+      "id": "3-I3",
+      "text": "唔嗯……",
+      "weight": 2,
+      "duration": 0.66,
+      "is_interjection": true,
+      "resource": "pet_voice_heart_hands_06"
+    },
+    {
+      "id": "pure4a-05",
+      "text": "唔……嗯哼～",
+      "weight": 4,
+      "duration": 1.84,
+      "is_interjection": true,
+      "resource": "pet_voice_heart_hands_07"
+    },
+    {
+      "id": "pure4a-06",
+      "text": "咪呜，嗯～",
+      "weight": 4,
+      "duration": 1.72,
+      "is_interjection": true,
+      "resource": "pet_voice_heart_hands_08"
+    }
+  ],
+  "tickle_wiggle": [
+    {
+      "id": "29-1",
+      "text": "呀……腰那边很怕痒的，请主人不要突然挠那里。",
+      "weight": 1,
+      "duration": 4.6,
+      "is_interjection": false,
+      "resource": "pet_voice_tickle_wiggle_01"
+    },
+    {
+      "id": "29-2",
+      "text": "那里稍微有一点敏感，身体一下子就缩起来了……",
+      "weight": 1,
+      "duration": 5.21,
+      "is_interjection": false,
+      "resource": "pet_voice_tickle_wiggle_02"
+    },
+    {
+      "id": "29-3",
+      "text": "主人又在捉弄我了，围裙都要被弄乱了呢。",
+      "weight": 1,
+      "duration": 4.52,
+      "is_interjection": false,
+      "resource": "pet_voice_tickle_wiggle_03"
+    },
+    {
+      "id": "29-I1",
+      "text": "呀！",
+      "weight": 4,
+      "duration": 0.93,
+      "is_interjection": true,
+      "resource": "pet_voice_tickle_wiggle_04"
+    },
+    {
+      "id": "29-I2",
+      "text": "唔！",
+      "weight": 4,
+      "duration": 0.78,
+      "is_interjection": true,
+      "resource": "pet_voice_tickle_wiggle_05"
+    },
+    {
+      "id": "29-I3",
+      "text": "喵！",
+      "weight": 3,
+      "duration": 0.9,
+      "is_interjection": true,
+      "resource": "pet_voice_tickle_wiggle_06"
+    },
+    {
+      "id": "pure4a-25",
+      "text": "咿……唔，呜……",
+      "weight": 4,
+      "duration": 2.2,
+      "is_interjection": true,
+      "resource": "pet_voice_tickle_wiggle_07"
+    },
+    {
+      "id": "pure4a-26",
+      "text": "呀呜，喵……",
+      "weight": 4,
+      "duration": 2.4,
+      "is_interjection": true,
+      "resource": "pet_voice_tickle_wiggle_08"
+    }
+  ],
+  "shy_guard": [
+    {
+      "id": "30-1",
+      "text": "主人一直碰那边的话，我真的会不知道该怎么办才好……",
+      "weight": 1,
+      "duration": 4.09,
+      "is_interjection": false,
+      "resource": "pet_voice_shy_guard_01"
+    },
+    {
+      "id": "30-2",
+      "text": "虽然不会拒绝主人的触碰，但还是会觉得很不好意思。",
+      "weight": 1,
+      "duration": 4.55,
+      "is_interjection": false,
+      "resource": "pet_voice_shy_guard_02"
+    },
+    {
+      "id": "30-3",
+      "text": "请稍微放过我的腰吧，脸已经红得藏不住了……",
+      "weight": 1,
+      "duration": 4.02,
+      "is_interjection": false,
+      "resource": "pet_voice_shy_guard_03"
+    },
+    {
+      "id": "30-I1",
+      "text": "唔……",
+      "weight": 4,
+      "duration": 0.85,
+      "is_interjection": true,
+      "resource": "pet_voice_shy_guard_04"
+    },
+    {
+      "id": "30-I2",
+      "text": "呀……",
+      "weight": 4,
+      "duration": 0.55,
+      "is_interjection": true,
+      "resource": "pet_voice_shy_guard_05"
+    },
+    {
+      "id": "30-I3",
+      "text": "啊……",
+      "weight": 3,
+      "duration": 0.87,
+      "is_interjection": true,
+      "resource": "pet_voice_shy_guard_06"
+    },
+    {
+      "id": "pure4a-27",
+      "text": "唔……呐，嗯……",
+      "weight": 4,
+      "duration": 1.8,
+      "is_interjection": true,
+      "resource": "pet_voice_shy_guard_07"
+    },
+    {
+      "id": "pure4a-28",
+      "text": "呜喵……唔……",
+      "weight": 4,
+      "duration": 1.2,
+      "is_interjection": true,
+      "resource": "pet_voice_shy_guard_08"
+    }
+  ],
+  "tail_swish": [
+    {
+      "id": "31-1",
+      "text": "唔……尾巴根部是最敏感的地方，被碰到会吓一跳的。",
+      "weight": 1,
+      "duration": 5.15,
+      "is_interjection": false,
+      "resource": "pet_voice_tail_swish_01"
+    },
+    {
+      "id": "31-2",
+      "text": "尾巴只有主人可以碰，只是每次被摸还是会很害羞……",
+      "weight": 1,
+      "duration": 6.19,
+      "is_interjection": false,
+      "resource": "pet_voice_tail_swish_02"
+    },
+    {
+      "id": "31-3",
+      "text": "请轻轻地摸就好，尾巴稍微有一点不听使唤了。",
+      "weight": 1,
+      "duration": 5.66,
+      "is_interjection": false,
+      "resource": "pet_voice_tail_swish_03"
+    },
+    {
+      "id": "31-I1",
+      "text": "喵！",
+      "weight": 4,
+      "duration": 1.27,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_swish_04"
+    },
+    {
+      "id": "31-I2",
+      "text": "呀！",
+      "weight": 4,
+      "duration": 0.5,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_swish_05"
+    },
+    {
+      "id": "31-I3",
+      "text": "唔……",
+      "weight": 3,
+      "duration": 0.54,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_swish_06"
+    },
+    {
+      "id": "pure4a-29",
+      "text": "呀！唔……呜……",
+      "weight": 4,
+      "duration": 1.92,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_swish_07"
+    },
+    {
+      "id": "pure4a-30",
+      "text": "咪呀……呜……",
+      "weight": 4,
+      "duration": 1.28,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_swish_08"
+    }
+  ],
+  "tail_shy": [
+    {
+      "id": "4a21-互动_害羞摸尾巴-F1",
+      "text": "尾巴尖太敏感了……被这样顺着摸会忍不住发抖的。",
+      "weight": 1,
+      "duration": 5.49,
+      "is_interjection": false,
+      "resource": "pet_voice_tail_shy_01"
+    },
+    {
+      "id": "4a21-互动_害羞摸尾巴-F2",
+      "text": "那里不可以捏太久……全身的力气都要软掉了。",
+      "weight": 1,
+      "duration": 4.23,
+      "is_interjection": false,
+      "resource": "pet_voice_tail_shy_02"
+    },
+    {
+      "id": "4a21-互动_害羞摸尾巴-I1",
+      "text": "呀……",
+      "weight": 4,
+      "duration": 1.32,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_shy_03"
+    },
+    {
+      "id": "4a21-互动_害羞摸尾巴-I2",
+      "text": "呜……",
+      "weight": 4,
+      "duration": 0.53,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_shy_04"
+    },
+    {
+      "id": "4a21-互动_害羞摸尾巴-I3",
+      "text": "唔喵……",
+      "weight": 3,
+      "duration": 0.57,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_shy_05"
+    },
+    {
+      "id": "pure4a-31",
+      "text": "唔呜……嗯……",
+      "weight": 4,
+      "duration": 2.44,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_shy_06"
+    },
+    {
+      "id": "pure4a-32",
+      "text": "唔……喵呜呜……",
+      "weight": 4,
+      "duration": 2.6,
+      "is_interjection": true,
+      "resource": "pet_voice_tail_shy_07"
+    }
+  ],
+  "shake_ears": [
+    {
+      "id": "6-1",
+      "text": "刚才好像听见了一点细微的动静，是主人在叫我吗？",
+      "weight": 1,
+      "duration": 3.9,
+      "is_interjection": false,
+      "resource": "pet_voice_shake_ears_01"
+    },
+    {
+      "id": "6-2",
+      "text": "耳朵不小心动了一下，因为一直在留意主人的声音。",
+      "weight": 1,
+      "duration": 3.87,
+      "is_interjection": false,
+      "resource": "pet_voice_shake_ears_02"
+    },
+    {
+      "id": "6-3",
+      "text": "周围很安静，连主人敲键盘的声音都听得很清楚。",
+      "weight": 1,
+      "duration": 3.6,
+      "is_interjection": false,
+      "resource": "pet_voice_shake_ears_03"
+    },
+    {
+      "id": "6-I1",
+      "text": "嗯？",
+      "weight": 4,
+      "duration": 0.45,
+      "is_interjection": true,
+      "resource": "pet_voice_shake_ears_04"
+    },
+    {
+      "id": "6-I2",
+      "text": "喵？",
+      "weight": 4,
+      "duration": 0.57,
+      "is_interjection": true,
+      "resource": "pet_voice_shake_ears_05"
+    },
+    {
+      "id": "6-I3",
+      "text": "唔？",
+      "weight": 3,
+      "duration": 0.49,
+      "is_interjection": true,
+      "resource": "pet_voice_shake_ears_06"
+    },
+    {
+      "id": "pure4a-39",
+      "text": "唔？嗯……？",
+      "weight": 4,
+      "duration": 1.2,
+      "is_interjection": true,
+      "resource": "pet_voice_shake_ears_07"
+    },
+    {
+      "id": "pure4a-40",
+      "text": "喵……唔？",
+      "weight": 4,
+      "duration": 0.6,
+      "is_interjection": true,
+      "resource": "pet_voice_shake_ears_08"
+    }
+  ],
+  "pickup": [
+    {
+      "id": "32A-1",
+      "text": "呀……主人要把我带去屏幕的哪一边呢？",
+      "weight": 1,
+      "duration": 2.61,
+      "is_interjection": false,
+      "resource": "pet_voice_pickup_01"
+    },
+    {
+      "id": "32A-2",
+      "text": "突然悬空稍微有一点紧张，请主人抓稳我哦。",
+      "weight": 1,
+      "duration": 3.93,
+      "is_interjection": false,
+      "resource": "pet_voice_pickup_02"
+    },
+    {
+      "id": "32A-3",
+      "text": "唔，被拎起来了……我会乖乖缩好不乱晃的。",
+      "weight": 1,
+      "duration": 3.57,
+      "is_interjection": false,
+      "resource": "pet_voice_pickup_03"
+    },
+    {
+      "id": "32-A-I1",
+      "text": "呀！",
+      "weight": 4,
+      "duration": 0.94,
+      "is_interjection": true,
+      "resource": "pet_voice_pickup_04"
+    },
+    {
+      "id": "32-A-I2",
+      "text": "啊！",
+      "weight": 4,
+      "duration": 0.44,
+      "is_interjection": true,
+      "resource": "pet_voice_pickup_05"
+    },
+    {
+      "id": "32-A-I3",
+      "text": "喵！",
+      "weight": 3,
+      "duration": 0.9,
+      "is_interjection": true,
+      "resource": "pet_voice_pickup_06"
+    },
+    {
+      "id": "pure4a-59",
+      "text": "呀……呜，唔……",
+      "weight": 4,
+      "duration": 2.6,
+      "is_interjection": true,
+      "resource": "pet_voice_pickup_07"
+    },
+    {
+      "id": "pure4a-60",
+      "text": "呀呜……喵呜……",
+      "weight": 4,
+      "duration": 2.28,
+      "is_interjection": true,
+      "resource": "pet_voice_pickup_08"
+    }
+  ],
+  "airborne_loop": [
+    {
+      "id": "32B-1",
+      "text": "稍微有一点太高了，得好好按住裙摆才行……",
+      "weight": 1,
+      "duration": 4.53,
+      "is_interjection": false,
+      "resource": "pet_voice_airborne_loop_01"
+    },
+    {
+      "id": "32B-2",
+      "text": "风吹过耳朵旁边，像在屏幕里飞起来了一样。",
+      "weight": 1,
+      "duration": 3.99,
+      "is_interjection": false,
+      "resource": "pet_voice_airborne_loop_02"
+    },
+    {
+      "id": "32B-3",
+      "text": "唔……请主人小心一点，稍微有一点点晕了。",
+      "weight": 1,
+      "duration": 3.33,
+      "is_interjection": false,
+      "resource": "pet_voice_airborne_loop_03"
+    },
+    {
+      "id": "32-B-I1",
+      "text": "唔……",
+      "weight": 4,
+      "duration": 1.02,
+      "is_interjection": true,
+      "resource": "pet_voice_airborne_loop_04"
+    },
+    {
+      "id": "32-B-I2",
+      "text": "呜……",
+      "weight": 4,
+      "duration": 0.54,
+      "is_interjection": true,
+      "resource": "pet_voice_airborne_loop_05"
+    },
+    {
+      "id": "32-B-I3",
+      "text": "呀……",
+      "weight": 3,
+      "duration": 0.56,
+      "is_interjection": true,
+      "resource": "pet_voice_airborne_loop_06"
+    }
+  ],
+  "landing": [
+    {
+      "id": "32C-1",
+      "text": "已经平安落地了，先把裙摆整理好，继续听候主人吩咐。",
+      "weight": 1,
+      "duration": 4.24,
+      "is_interjection": false,
+      "resource": "pet_voice_landing_01"
+    },
+    {
+      "id": "32C-2",
+      "text": "呼……站稳了。主人在新的位置看我，觉得还顺眼吗？",
+      "weight": 1,
+      "duration": 4.36,
+      "is_interjection": false,
+      "resource": "pet_voice_landing_02"
+    },
+    {
+      "id": "32C-3",
+      "text": "谢谢主人把我轻轻放下，我就在这个位置继续陪着您。",
+      "weight": 1,
+      "duration": 4.36,
+      "is_interjection": false,
+      "resource": "pet_voice_landing_03"
+    },
+    {
+      "id": "32-C-I1",
+      "text": "呼……",
+      "weight": 4,
+      "duration": 0.6,
+      "is_interjection": true,
+      "resource": "pet_voice_landing_04"
+    },
+    {
+      "id": "32-C-I2",
+      "text": "唔嗯。",
+      "weight": 4,
+      "duration": 0.73,
+      "is_interjection": true,
+      "resource": "pet_voice_landing_05"
+    },
+    {
+      "id": "32-C-I3",
+      "text": "嗯。",
+      "weight": 3,
+      "duration": 0.65,
+      "is_interjection": true,
+      "resource": "pet_voice_landing_06"
+    }
+  ]
+}

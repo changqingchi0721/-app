@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +62,8 @@ import com.example.ui.components.ImageLightboxOverlay
 import com.example.ui.components.InteractivePetOverlay
 import com.example.ui.components.KikimoraTopBar
 import com.example.ui.components.ObservationNotebookDrawer
+import com.example.ui.components.PetReplyBubble
+import com.example.ui.components.StageScenePickerDialog
 import com.example.ui.components.StationeryInputDock
 import com.example.ui.components.ToolStatusPill
 import com.example.ui.components.WelcomeStageBackdrop
@@ -69,13 +74,21 @@ fun CompanionScreen(
     viewModel: CompanionViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val petState by viewModel.petMotionController.state.collectAsStateWithLifecycle()
+    val petMotionState = viewModel.petMotionController.state.collectAsStateWithLifecycle()
+    val petExpression by remember(petMotionState) {
+        derivedStateOf { petMotionState.value.let { it.expressionId to it.blushActive } }
+    }
     val colors = KikimoraColors.current
 
     var inputText by rememberSaveable { mutableStateOf("") }
     var isDrawerOpen by rememberSaveable { mutableStateOf(false) }
+    var isStageFullFocus by rememberSaveable { mutableStateOf(false) }
+    var isScenePickerOpen by rememberSaveable { mutableStateOf(false) }
+    var replyAtFocusEntry by rememberSaveable { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -89,13 +102,27 @@ fun CompanionScreen(
         uiState.streamingMessage == null &&
         uiState.toolStatusText == null
 
+    val dragInteractionEnabled = uiState.config.dragInteractionEnabled
+    val showFullStage = isStageFullFocus && uiState.isStageExpanded && !dragInteractionEnabled
+
+    LaunchedEffect(uiState.isStageExpanded, dragInteractionEnabled) {
+        if (!uiState.isStageExpanded || dragInteractionEnabled) {
+            isStageFullFocus = false
+        }
+    }
+
     val totalDisplayItems = uiState.messages.size +
         (if (uiState.streamingMessage != null) 1 else 0) +
         (if (uiState.toolStatusText != null) 1 else 0)
 
-    LaunchedEffect(totalDisplayItems, uiState.streamingMessage?.segments?.lastOrNull()?.text?.length) {
-        if (totalDisplayItems > 0) {
-            listState.animateScrollToItem(totalDisplayItems - 1)
+    LaunchedEffect(
+        totalDisplayItems,
+        uiState.streamingMessage?.segments?.lastOrNull()?.text?.length,
+        showFullStage,
+        uiState.isStageExpanded
+    ) {
+        if (!showFullStage && totalDisplayItems > 0) {
+            listState.scrollToItem(totalDisplayItems - 1)
         }
     }
 
@@ -122,11 +149,13 @@ fun CompanionScreen(
                     .fillMaxHeight()
                     .background(colors.paperBackground)
             ) {
+                // Compact header without the avatar: the title, status and scene chips stay,
+                // but the bar is short enough to leave the full-focus sprite much more height.
                 KikimoraTopBar(
-                    outfit = uiState.activeOutfit,
-                    headerAvatarUrl = viewModel.avatarUrlFor(uiState.statusState.mood),
                     connectionStatus = uiState.connectionStatus,
                     statusState = uiState.statusState,
+                    stageScene = uiState.stageScene,
+                    onOpenScenePicker = { isScenePickerOpen = true },
                     autoPlayVoice = uiState.config.autoPlayVoice,
                     isStageExpanded = uiState.isStageExpanded,
                     showDrawerButton = !isExpandedWidth,
@@ -187,34 +216,154 @@ fun CompanionScreen(
                     }
                 }
 
-                CollapsibleStageShowcase(
-                    visible = uiState.isStageExpanded && !isEmptyChat,
-                    outfit = uiState.activeOutfit,
-                    assetProvider = viewModel.petAssetProvider,
-                    expressionId = petState.expressionId,
-                    blushActive = petState.blushActive,
-                    mode = uiState.mode,
-                    statusState = uiState.statusState,
-                    onToggleOutfitPreview = viewModel::toggleOutfitPreview,
-                    onCollapse = { viewModel.setStageExpanded(false) }
-                )
-
                 // Safe Chat Viewport Box: bounded strictly between top bar and bottom input dock!
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isEmptyChat) {
-                        WelcomeStageBackdrop(
-                            outfit = uiState.activeOutfit,
-                            onQuickPromptClick = { prompt -> viewModel.sendMessage(prompt) },
-                            onToggleOutfitPreview = viewModel::toggleOutfitPreview,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .widthIn(max = 640.dp)
-                        )
+                    val viewportHeight = maxHeight
+                    if (isEmptyChat && !showFullStage) {
+                        if (dragInteractionEnabled) {
+                            WelcomeStageBackdrop(
+                                outfit = uiState.activeOutfit,
+                                dragEnabled = true,
+                                onQuickPromptClick = { prompt -> viewModel.sendMessage(prompt) },
+                                onToggleOutfitPreview = viewModel::toggleOutfitPreview,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = 640.dp)
+                            )
+                            InteractivePetOverlay(
+                                controller = viewModel.petMotionController,
+                                assetProvider = viewModel.petAssetProvider,
+                                outfit = uiState.activeOutfit,
+                                petScale = uiState.config.petScale,
+                                centerByDefault = true,
+                                dragEnabled = true,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            InteractivePetOverlay(
+                                controller = viewModel.petMotionController,
+                                assetProvider = viewModel.petAssetProvider,
+                                outfit = uiState.activeOutfit,
+                                petScale = uiState.config.petScale,
+                                centerByDefault = true,
+                                dragEnabled = false,
+                                maxHeroHeightRatio = if (viewportHeight < 480.dp) 0.96f else 0.88f,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            WelcomeStageBackdrop(
+                                outfit = uiState.activeOutfit,
+                                dragEnabled = false,
+                                onQuickPromptClick = { prompt -> viewModel.sendMessage(prompt) },
+                                onToggleOutfitPreview = viewModel::toggleOutfitPreview,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = 640.dp)
+                            )
+                        }
+                    } else if (!dragInteractionEnabled) {
+                        val splitStageHeight = if (viewportHeight < 480.dp) {
+                            (viewportHeight * 0.52f).coerceIn(190.dp, 260.dp)
+                        } else {
+                            (viewportHeight * 0.56f).coerceIn(290.dp, 440.dp)
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CollapsibleStageShowcase(
+                                visible = uiState.isStageExpanded,
+                                outfit = uiState.activeOutfit,
+                                assetProvider = viewModel.petAssetProvider,
+                                controller = viewModel.petMotionController,
+                                petScale = uiState.config.petScale,
+                                stageHeightDp = if (showFullStage) viewportHeight else splitStageHeight,
+                                isFullFocus = showFullStage,
+                                mode = uiState.mode,
+                                statusState = uiState.statusState,
+                                scene = uiState.stageScene,
+                                onToggleOutfitPreview = viewModel::toggleOutfitPreview,
+                                onToggleFullFocus = {
+                                    if (!showFullStage) replyAtFocusEntry = uiState.latestPetReply?.id
+                                    isStageFullFocus = !showFullStage
+                                },
+                                onCollapse = {
+                                    isStageFullFocus = false
+                                    viewModel.setStageExpanded(false)
+                                },
+                                replyBubble = if (showFullStage) {
+                                    {
+                                        PetReplyBubble(
+                                            reply = uiState.latestPetReply?.takeUnless { it.id == replyAtFocusEntry },
+                                            preview = uiState.streamingMessage,
+                                            workStatus = uiState.toolStatusText,
+                                            playbackState = uiState.playbackState,
+                                            onToggleAudio = viewModel::toggleAudioPlayback
+                                        )
+                                    }
+                                } else null,
+                                bubbleVisible = showFullStage && (
+                                    uiState.streamingMessage != null ||
+                                        !uiState.toolStatusText.isNullOrBlank() ||
+                                        uiState.latestPetReply?.takeUnless { it.id == replyAtFocusEntry } != null
+                                    )
+                            )
+
+                            if (!showFullStage) {
+                                LazyColumn(
+                                    state = listState,
+                                    contentPadding = PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 10.dp,
+                                        bottom = 20.dp
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .widthIn(max = 680.dp)
+                                        .testTag("chat_message_list")
+                                ) {
+                                    items(
+                                        items = uiState.messages,
+                                        key = { it.id }
+                                    ) { message ->
+                                        ChatMessageItem(
+                                            message = message,
+                                            outfit = uiState.activeOutfit,
+                                            avatarUrl = viewModel.avatarUrlFor(message.mood, message.avatarUrl),
+                                            playbackState = uiState.playbackState,
+                                            onToggleAudio = viewModel::toggleAudioPlayback,
+                                            onImageClick = viewModel::openLightbox
+                                        )
+                                    }
+
+                                    uiState.streamingMessage?.let { streaming ->
+                                        item(key = "active_streaming_msg") {
+                                            ChatMessageItem(
+                                                message = streaming,
+                                                outfit = uiState.activeOutfit,
+                                                avatarUrl = viewModel.avatarUrlFor(streaming.mood, streaming.avatarUrl),
+                                                playbackState = uiState.playbackState,
+                                                onToggleAudio = viewModel::toggleAudioPlayback,
+                                                onImageClick = viewModel::openLightbox
+                                            )
+                                        }
+                                    }
+
+                                    uiState.toolStatusText?.let { status ->
+                                        item(key = "active_tool_status") {
+                                            ToolStatusPill(text = status)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         LazyColumn(
                             state = listState,
@@ -263,17 +412,18 @@ fun CompanionScreen(
                                 }
                             }
                         }
-                    }
 
-                    // Interactive desktop-pet sprite layer bounded strictly above the input bar
-                    InteractivePetOverlay(
-                        controller = viewModel.petMotionController,
-                        assetProvider = viewModel.petAssetProvider,
-                        outfit = uiState.activeOutfit,
-                        petScale = uiState.config.petScale,
-                        centerByDefault = isEmptyChat,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                        // Draggable desktop-pet sprite layer bounded strictly above the input bar
+                        InteractivePetOverlay(
+                            controller = viewModel.petMotionController,
+                            assetProvider = viewModel.petAssetProvider,
+                            outfit = uiState.activeOutfit,
+                            petScale = uiState.config.petScale,
+                            centerByDefault = false,
+                            dragEnabled = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
 
                 // Bottom Stationery Input Dock (never obstructed by the pet viewport above)
@@ -282,7 +432,7 @@ fun CompanionScreen(
                     onInputChange = { inputText = it },
                     pendingImage = uiState.pendingImage,
                     isCompressingImage = uiState.isCompressingImage,
-                    isSending = uiState.isSending,
+                    isSending = uiState.isSending || uiState.isSwitchingMode,
                     onPickImage = {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -290,9 +440,11 @@ fun CompanionScreen(
                     },
                     onClearImage = viewModel::clearPendingImage,
                     onSend = {
-                        val toSend = inputText
-                        inputText = ""
-                        viewModel.sendMessage(toSend)
+                        if (viewModel.sendMessage(inputText)) {
+                            inputText = ""
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                        }
                     }
                 )
             }
@@ -301,14 +453,17 @@ fun CompanionScreen(
                 ObservationNotebookDrawer(
                     outfit = uiState.activeOutfit,
                     assetProvider = viewModel.petAssetProvider,
-                    expressionId = petState.expressionId,
-                    blushActive = petState.blushActive,
+                    expressionId = petExpression.first,
+                    blushActive = petExpression.second,
                     statusState = uiState.statusState,
                     mode = uiState.mode,
+                    isSwitchingMode = uiState.isSwitchingMode,
+                    canSwitchMode = !uiState.isSending && !uiState.isSwitchingMode,
                     draftEnabled = uiState.draftEnabled,
                     autoPlayVoice = uiState.config.autoPlayVoice,
                     ttsAvailable = uiState.ttsAvailable,
                     petScale = uiState.config.petScale,
+                    dragInteractionEnabled = uiState.config.dragInteractionEnabled,
                     piModel = uiState.piModel,
                     usage = uiState.usage,
                     connectionStatus = uiState.connectionStatus,
@@ -319,6 +474,7 @@ fun CompanionScreen(
                     onSetDraftEnabled = viewModel::setDraftEnabled,
                     onSetAutoPlayVoice = viewModel::setAutoPlayVoice,
                     onSetPetScale = viewModel::setPetScale,
+                    onSetDragInteractionEnabled = viewModel::setDragInteractionEnabled,
                     onResetPetPosition = viewModel::resetPetPosition,
                     onSelectPiModel = viewModel::selectPiModel,
                     onClearEntertainmentSession = viewModel::clearEntertainmentSession,
@@ -355,14 +511,17 @@ fun CompanionScreen(
                 ObservationNotebookDrawer(
                     outfit = uiState.activeOutfit,
                     assetProvider = viewModel.petAssetProvider,
-                    expressionId = petState.expressionId,
-                    blushActive = petState.blushActive,
+                    expressionId = petExpression.first,
+                    blushActive = petExpression.second,
                     statusState = uiState.statusState,
                     mode = uiState.mode,
+                    isSwitchingMode = uiState.isSwitchingMode,
+                    canSwitchMode = !uiState.isSending && !uiState.isSwitchingMode,
                     draftEnabled = uiState.draftEnabled,
                     autoPlayVoice = uiState.config.autoPlayVoice,
                     ttsAvailable = uiState.ttsAvailable,
                     petScale = uiState.config.petScale,
+                    dragInteractionEnabled = uiState.config.dragInteractionEnabled,
                     piModel = uiState.piModel,
                     usage = uiState.usage,
                     connectionStatus = uiState.connectionStatus,
@@ -373,6 +532,7 @@ fun CompanionScreen(
                     onSetDraftEnabled = viewModel::setDraftEnabled,
                     onSetAutoPlayVoice = viewModel::setAutoPlayVoice,
                     onSetPetScale = viewModel::setPetScale,
+                    onSetDragInteractionEnabled = viewModel::setDragInteractionEnabled,
                     onResetPetPosition = viewModel::resetPetPosition,
                     onSelectPiModel = viewModel::selectPiModel,
                     onClearEntertainmentSession = viewModel::clearEntertainmentSession,
@@ -400,6 +560,17 @@ fun CompanionScreen(
             ImageLightboxOverlay(
                 imageSource = img,
                 onDismiss = viewModel::closeLightbox
+            )
+        }
+
+        if (isScenePickerOpen) {
+            StageScenePickerDialog(
+                current = uiState.stageScene,
+                onSelect = { scene ->
+                    viewModel.setStageScene(scene)
+                    isScenePickerOpen = false
+                },
+                onDismiss = { isScenePickerOpen = false }
             )
         }
     }

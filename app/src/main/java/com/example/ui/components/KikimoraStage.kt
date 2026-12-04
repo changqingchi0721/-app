@@ -28,25 +28,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
@@ -58,7 +69,9 @@ import com.example.pet.PetFrameRef
 import com.example.pet.PetLoopMode
 import com.example.pet.PetMotionController
 import com.example.ui.theme.KikimoraColors
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Unified dual-outfit character renderer (<KikimoraStage>) backed by PetAssetProvider.
@@ -73,11 +86,11 @@ fun KikimoraStage(
     expressionId: String = "neutral",
     blushActive: Boolean = false,
     activeActionId: String? = null,
-    rotationDeg: Float = 0f,
-    squashX: Float = 1f,
-    squashY: Float = 1f,
+    actionRunId: Long = 0,
     showAmbientGlow: Boolean = true,
-    enableBreathing: Boolean = true
+    enableBreathing: Boolean = true,
+    onActionStarted: ((String, Long) -> Unit)? = null,
+    onActionFinished: ((String, Long) -> Unit)? = null
 ) {
     val colors = KikimoraColors.current
     val canvasSpec = remember(outfit) { assetProvider.getCanvasSpec(outfit) }
@@ -115,51 +128,76 @@ fun KikimoraStage(
         0f
     }
 
-    // Resolve optional frame clip from PetAssetProvider (falls back gracefully to static sprite)
-    val actionClip: PetActionClip? = remember(outfit, activeActionId) {
-        val targetAction = activeActionId ?: PetMotionController.ACTION_IDLE_BLINK
-        assetProvider.resolveAction(outfit, targetAction)
+    val targetActionId = remember(activeActionId, expressionId, blushActive, outfit) {
+        activeActionId ?: when {
+            blushActive || expressionId == "blush" ->
+                if (assetProvider.resolveAction(outfit, "idle_blush") != null) {
+                    "idle_blush"
+                } else {
+                    PetMotionController.ACTION_IDLE_BLINK
+                }
+            else -> PetMotionController.ACTION_IDLE_BLINK
+        }
+    }
+    val actionClip: PetActionClip? = remember(assetProvider, outfit, targetActionId) {
+        assetProvider.resolveAction(outfit, targetActionId)
     }
 
-    var currentFrameIndex by remember(actionClip) { mutableIntStateOf(0) }
-    LaunchedEffect(actionClip) {
-        currentFrameIndex = 0
-        val clip = actionClip ?: return@LaunchedEffect
-        if (clip.frames.size <= 1) return@LaunchedEffect
-        var direction = 1
-        while (true) {
-            delay(clip.frameDurationMs)
-            when (clip.loopMode) {
-                PetLoopMode.NONE -> {
-                    if (currentFrameIndex < clip.frames.lastIndex) {
-                        currentFrameIndex += 1
-                    } else {
-                        break
-                    }
-                }
-                PetLoopMode.LOOP -> {
-                    currentFrameIndex = (currentFrameIndex + 1) % clip.frames.size
-                }
-                PetLoopMode.PING_PONG -> {
-                    val next = currentFrameIndex + direction
-                    if (next >= clip.frames.lastIndex) {
-                        currentFrameIndex = clip.frames.lastIndex
-                        direction = -1
-                    } else if (next <= 0) {
-                        currentFrameIndex = 0
-                        direction = 1
-                    } else {
-                        currentFrameIndex = next
-                    }
-                }
-            }
+    val maidSprite = remember(assetProvider, expressionId) {
+        assetProvider.resolveSprite(StageOutfit.MAID, expressionId)
+    }
+    val casualSprite = remember(assetProvider, expressionId) {
+        assetProvider.resolveSprite(StageOutfit.CASUAL, expressionId)
+    }
+
+    val blendDurationMs = remember(activeActionId, targetActionId, actionClip) {
+        when (activeActionId) {
+            PetMotionController.ACTION_PICKUP -> 70
+            PetMotionController.ACTION_AIRBORNE_LOOP -> 60
+            PetMotionController.ACTION_LANDING -> 90
+            null -> if (actionClip != null) 140 else 120
+            else -> 110
         }
     }
 
-    val maidSprite = remember(expressionId) { assetProvider.resolveSprite(StageOutfit.MAID, expressionId) }
-    val casualSprite = remember(expressionId) { assetProvider.resolveSprite(StageOutfit.CASUAL, expressionId) }
+    val idlePoseTag = remember(actionClip, targetActionId, expressionId, blushActive) {
+        if (actionClip != null) "idle:$targetActionId" else "idle:$expressionId:$blushActive"
+    }
 
-    val activeOverrideFrame: PetFrameRef? = actionClip?.frames?.getOrNull(currentFrameIndex)
+    val maidPose = remember(outfit, actionClip, activeActionId, idlePoseTag, actionRunId, maidSprite, expressionId, blendDurationMs) {
+        val activeForOutfit = outfit == StageOutfit.MAID
+        val clip = if (activeForOutfit) actionClip else null
+        StagePoseTarget(
+            poseKey = if (activeForOutfit) {
+                (activeActionId ?: idlePoseTag) to actionRunId
+            } else {
+                "idle:$expressionId" to 0L
+            },
+            actionId = if (activeForOutfit) activeActionId else null,
+            actionRunId = if (activeForOutfit) actionRunId else 0L,
+            clip = clip,
+            staticFrame = maidSprite.frame,
+            fallback = PetFrameRef.DrawableResRef(R.drawable.kikimora_maid_full),
+            blendDurationMs = blendDurationMs
+        )
+    }
+    val casualPose = remember(outfit, actionClip, activeActionId, idlePoseTag, actionRunId, casualSprite, expressionId, blendDurationMs) {
+        val activeForOutfit = outfit == StageOutfit.CASUAL
+        val clip = if (activeForOutfit) actionClip else null
+        StagePoseTarget(
+            poseKey = if (activeForOutfit) {
+                (activeActionId ?: idlePoseTag) to actionRunId
+            } else {
+                "idle:$expressionId" to 0L
+            },
+            actionId = if (activeForOutfit) activeActionId else null,
+            actionRunId = if (activeForOutfit) actionRunId else 0L,
+            clip = clip,
+            staticFrame = casualSprite.frame,
+            fallback = PetFrameRef.DrawableResRef(R.drawable.kikimora_casual_full),
+            blendDurationMs = blendDurationMs
+        )
+    }
 
     Box(
         modifier = modifier
@@ -184,37 +222,27 @@ fun KikimoraStage(
             modifier = Modifier
                 .aspectRatio(canvasSpec.aspectRatio, matchHeightConstraintsFirst = true)
                 .graphicsLayer {
-                    transformOrigin = TransformOrigin(canvasSpec.anchorX, canvasSpec.anchorY)
-                    rotationZ = rotationDeg
-                    scaleX = squashX
-                    scaleY = squashY
-                    translationY = breathingOffsetY * density
+                    if (actionClip == null) translationY = breathingOffsetY * density
                 },
             contentAlignment = Alignment.BottomCenter
         ) {
             if (maidAlpha > 0.005f) {
-                val frame = if (outfit == StageOutfit.MAID && activeOverrideFrame != null) {
-                    activeOverrideFrame
-                } else {
-                    maidSprite.frame
-                }
-                PetFrameImage(
-                    frame = frame,
+                PetCanvasLayer(
+                    target = maidPose,
                     assetProvider = assetProvider,
+                    onActionStarted = if (outfit == StageOutfit.MAID) onActionStarted else null,
+                    onActionFinished = if (outfit == StageOutfit.MAID) onActionFinished else null,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(maidAlpha)
                 )
             }
             if (casualAlpha > 0.005f) {
-                val frame = if (outfit == StageOutfit.CASUAL && activeOverrideFrame != null) {
-                    activeOverrideFrame
-                } else {
-                    casualSprite.frame
-                }
-                PetFrameImage(
-                    frame = frame,
+                PetCanvasLayer(
+                    target = casualPose,
                     assetProvider = assetProvider,
+                    onActionStarted = if (outfit == StageOutfit.CASUAL) onActionStarted else null,
+                    onActionFinished = if (outfit == StageOutfit.CASUAL) onActionFinished else null,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(casualAlpha)
@@ -259,38 +287,285 @@ fun KikimoraStage(
     }
 }
 
+@Stable
+private data class StagePoseTarget(
+    val poseKey: Pair<String, Long>,
+    val actionId: String?,
+    val actionRunId: Long,
+    val clip: PetActionClip?,
+    val staticFrame: PetFrameRef,
+    val fallback: PetFrameRef,
+    val blendDurationMs: Int
+)
+
+@Stable
+private class PetCanvasPlaybackState {
+    var drawTick by mutableIntStateOf(0)
+    var currentBitmap: ImageBitmap? = null
+    var outgoingBitmap: ImageBitmap? = null
+    var blendProgress: Float = 1f
+
+    var activePoseKey: Pair<String, Long>? = null
+    var activeClip: PetActionClip? = null
+    var activeStartNanos: Long = 0L
+
+    var outgoingClip: PetActionClip? = null
+    var outgoingStartNanos: Long = 0L
+}
+
+private fun resolveClipFrameIndex(clip: PetActionClip, step: Int): Int {
+    val count = clip.frames.size
+    if (count <= 1) return 0
+    return when (clip.loopMode) {
+        PetLoopMode.NONE -> step.coerceIn(0, count - 1)
+        PetLoopMode.LOOP -> step % count
+        PetLoopMode.PING_PONG -> {
+            val period = (count - 1) * 2
+            val position = step % period
+            minOf(position, period - position)
+        }
+    }
+}
+
 @Composable
-private fun PetFrameImage(
-    frame: PetFrameRef,
+private fun PetCanvasLayer(
+    target: StagePoseTarget,
     assetProvider: PetAssetProvider,
+    onActionStarted: ((String, Long) -> Unit)?,
+    onActionFinished: ((String, Long) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val cached = remember(frame) { assetProvider.getDecodedBitmap(frame) }
-    when {
-        cached != null -> {
-            Image(
-                bitmap = cached,
-                contentDescription = stringResource(R.string.cd_character_sprite),
-                contentScale = ContentScale.FillBounds,
-                modifier = modifier
-            )
+    val player = remember(assetProvider) { PetCanvasPlaybackState() }
+    val latestOnActionStarted by rememberUpdatedState(onActionStarted)
+    val latestOnActionFinished by rememberUpdatedState(onActionFinished)
+    val layerPaint = remember { Paint() }
+    val spriteDescription = stringResource(R.string.cd_character_sprite)
+
+    LaunchedEffect(assetProvider, target) {
+        val isNewPose = player.activePoseKey != target.poseKey
+        val blushTransition = target.clip?.actionId?.startsWith("idle_blush") == true ||
+            player.activeClip?.actionId?.startsWith("idle_blush") == true
+        val blendDurationNanos = (if (blushTransition) 160 else target.blendDurationMs).coerceAtLeast(1) * 1_000_000L
+        if (isNewPose) {
+            val prevBitmap = player.currentBitmap
+            if (prevBitmap != null && player.activePoseKey != null) {
+                player.outgoingBitmap = prevBitmap
+                player.outgoingClip = player.activeClip
+                player.outgoingStartNanos = player.activeStartNanos
+                player.blendProgress = 0f
+            } else {
+                player.outgoingBitmap = null
+                player.outgoingClip = null
+                player.blendProgress = 1f
+            }
+            player.activePoseKey = target.poseKey
+            player.activeClip = target.clip
         }
-        frame is PetFrameRef.DrawableResRef -> {
-            Image(
-                painter = painterResource(id = frame.resId),
-                contentDescription = stringResource(R.string.cd_character_sprite),
-                contentScale = ContentScale.FillBounds,
-                modifier = modifier
-            )
+
+        val clip = target.clip
+        if (clip == null || clip.frames.isEmpty()) {
+            val resolved = assetProvider.getCachedBitmap(target.staticFrame)
+                ?: assetProvider.decodeBitmapAsync(target.staticFrame)
+                ?: assetProvider.getCachedBitmap(target.fallback)
+                ?: assetProvider.decodeBitmapAsync(target.fallback)
+            if (resolved != null) {
+                if (resolved === player.outgoingBitmap) {
+                    player.outgoingBitmap = null
+                    player.outgoingClip = null
+                    player.blendProgress = 1f
+                }
+                player.currentBitmap = resolved
+                player.drawTick++
+                if (isNewPose) target.actionId?.let { latestOnActionStarted?.invoke(it, target.actionRunId) }
+            }
+            if (player.outgoingBitmap != null && player.blendProgress < 1f) {
+                val blendStart = withFrameNanos { it }
+                while (true) {
+                    val now = withFrameNanos { it }
+                    val p = ((now - blendStart).toDouble() / blendDurationNanos.toDouble())
+                        .toFloat()
+                        .coerceIn(0f, 1f)
+                    val smooth = p * p * (3f - 2f * p)
+                    player.blendProgress = smooth
+                    val outClip = player.outgoingClip
+                    if (p >= 1f) {
+                        player.outgoingBitmap = null
+                        player.outgoingClip = null
+                        player.drawTick++
+                        break
+                    } else if (outClip != null && outClip.frames.size > 1 && outClip.loopMode != PetLoopMode.NONE) {
+                        val outStep = ((now - player.outgoingStartNanos).coerceAtLeast(0L) *
+                            outClip.fps / 1_000_000_000.0).toInt().coerceAtLeast(0)
+                        val outIdx = resolveClipFrameIndex(outClip, outStep)
+                        assetProvider.getCachedBitmap(outClip.frames[outIdx])?.let {
+                            player.outgoingBitmap = it
+                        }
+                    }
+                    player.drawTick++
+                }
+            }
+            return@LaunchedEffect
         }
-        else -> {
-            // Safe fallback to maid placeholder if an external asset bitmap failed to decode
-            Image(
-                painter = painterResource(id = R.drawable.kikimora_maid_full),
-                contentDescription = stringResource(R.string.cd_character_sprite),
-                contentScale = ContentScale.FillBounds,
-                modifier = modifier
-            )
+
+        // Ensure first frame is ready so animations never drop or flash blank at t=0
+        val firstFrame = clip.frames[0]
+        val firstBitmap = assetProvider.getCachedBitmap(firstFrame)
+            ?: assetProvider.decodeBitmapAsync(firstFrame)
+            ?: assetProvider.getCachedBitmap(target.fallback)
+            ?: assetProvider.decodeBitmapAsync(target.fallback)
+        if (firstBitmap != null) {
+            if (firstBitmap === player.outgoingBitmap) {
+                player.outgoingBitmap = null
+                player.outgoingClip = null
+                player.blendProgress = 1f
+            }
+            player.currentBitmap = firstBitmap
+            player.drawTick++
+            if (isNewPose) target.actionId?.let { latestOnActionStarted?.invoke(it, target.actionRunId) }
+        }
+
+        val prefetchChannel = Channel<Int>(Channel.CONFLATED)
+        val urgentChannel = Channel<PetFrameRef>(Channel.CONFLATED)
+
+        val prefetchJob = launch {
+            for (startIdx in prefetchChannel) {
+                assetProvider.preloadFrames(clip.frames, startIdx, 16)
+            }
+        }
+        val urgentJob = launch {
+            for (frameRef in urgentChannel) {
+                assetProvider.decodeBitmapAsync(frameRef)
+            }
+        }
+
+        try {
+            prefetchChannel.trySend(0)
+
+            val clipStartNanos = withFrameNanos { it }
+            player.activeStartNanos = clipStartNanos
+            var blendStartNanos = clipStartNanos
+            var lastPresentedIdx = 0
+            var lastPrefetchStart = -16
+            var urgentPendingRef: PetFrameRef? = null
+            var firstIteration = true
+
+            while (true) {
+                val now = if (firstIteration) {
+                    firstIteration = false
+                    clipStartNanos
+                } else {
+                    withFrameNanos { it }
+                }
+
+                var dirty = false
+
+                // Advance smoothstep crossfade and keep outgoing looping clip alive
+                val hasOutgoing = player.outgoingBitmap != null
+                if (hasOutgoing) {
+                    val p = ((now - blendStartNanos).toDouble() / blendDurationNanos.toDouble())
+                        .toFloat()
+                        .coerceIn(0f, 1f)
+                    val smooth = p * p * (3f - 2f * p)
+                    if (smooth != player.blendProgress) {
+                        player.blendProgress = smooth
+                        dirty = true
+                    }
+                    if (p >= 1f) {
+                        player.outgoingBitmap = null
+                        player.outgoingClip = null
+                        player.blendProgress = 1f
+                        dirty = true
+                    } else {
+                        val outClip = player.outgoingClip
+                        if (outClip != null && outClip.frames.size > 1 && outClip.loopMode != PetLoopMode.NONE) {
+                            val outStep = ((now - player.outgoingStartNanos).coerceAtLeast(0L) *
+                                outClip.fps / 1_000_000_000.0).toInt().coerceAtLeast(0)
+                            val outIdx = resolveClipFrameIndex(outClip, outStep)
+                            val nextOut = assetProvider.getCachedBitmap(outClip.frames[outIdx])
+                            if (nextOut != null && nextOut !== player.outgoingBitmap) {
+                                player.outgoingBitmap = nextOut
+                                dirty = true
+                            }
+                        }
+                    }
+                }
+
+                val elapsedNanos = (now - clipStartNanos).coerceAtLeast(0L)
+                val step = (elapsedNanos * clip.fps / 1_000_000_000.0).toInt().coerceAtLeast(0)
+                val idx = resolveClipFrameIndex(clip, step)
+
+                val distance = if (idx >= lastPrefetchStart) {
+                    idx - lastPrefetchStart
+                } else {
+                    (clip.frames.size - lastPrefetchStart) + idx
+                }
+                if (distance >= 4 || lastPrefetchStart < 0) {
+                    lastPrefetchStart = idx
+                    prefetchChannel.trySend(idx)
+                }
+
+                val desiredRef = clip.frames[idx]
+                val resolved = assetProvider.getCachedBitmap(desiredRef)
+                if (resolved != null) {
+                    urgentPendingRef = null
+                    if (resolved !== player.currentBitmap || idx != lastPresentedIdx) {
+                        player.currentBitmap = resolved
+                        lastPresentedIdx = idx
+                        dirty = true
+                    }
+                } else if (urgentPendingRef != desiredRef) {
+                    urgentPendingRef = desiredRef
+                    urgentChannel.trySend(desiredRef)
+                }
+
+                if (dirty) {
+                    player.drawTick++
+                }
+
+                val clipFinished = clip.loopMode == PetLoopMode.NONE &&
+                    step >= clip.frames.size &&
+                    player.blendProgress >= 1f
+                if (clipFinished) {
+                    val finishedId = target.actionId
+                    if (!finishedId.isNullOrBlank()) {
+                        latestOnActionFinished?.invoke(finishedId, target.actionRunId)
+                    }
+                    break
+                }
+                if (clip.loopMode != PetLoopMode.NONE && clip.frames.size <= 1 && player.blendProgress >= 1f) {
+                    break
+                }
+            }
+        } finally {
+            prefetchChannel.close()
+            urgentChannel.close()
+            prefetchJob.cancel()
+            urgentJob.cancel()
+        }
+    }
+
+    Canvas(
+        modifier = modifier.semantics { contentDescription = spriteDescription }
+    ) {
+        if (player.drawTick < 0) return@Canvas
+        val current = player.currentBitmap ?: return@Canvas
+        val destination = IntSize(size.width.roundToInt(), size.height.roundToInt())
+        if (destination.width <= 0 || destination.height <= 0) return@Canvas
+
+        val outgoing = player.outgoingBitmap
+        val progress = player.blendProgress
+        if (outgoing == null || progress >= 0.999f) {
+            drawImage(current, dstSize = destination, filterQuality = FilterQuality.High)
+        } else {
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(Rect(Offset.Zero, size), layerPaint)
+                try {
+                    drawImage(outgoing, dstSize = destination, alpha = 1f - progress, filterQuality = FilterQuality.High)
+                    drawImage(current, dstSize = destination, alpha = progress, blendMode = BlendMode.Plus, filterQuality = FilterQuality.High)
+                } finally {
+                    canvas.restore()
+                }
+            }
         }
     }
 }

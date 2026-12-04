@@ -63,7 +63,7 @@ interface CompanionBackendClient {
 class BackendApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(125, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
     private val sseClient: OkHttpClient = OkHttpClient.Builder()
@@ -493,11 +493,11 @@ class BackendApiClient(
                     SseEvent.ToolStatus(label)
                 }
 
-                "reply_chunk", "chunk", "delta" -> {
-                    val chunk = json?.optString("chunk")
+                "reply_chunk", "mobile_reply_chunk", "chunk", "delta" -> {
+                    val delta = json?.optString("chunk")
                         ?.takeIf { it.isNotEmpty() && it != "null" }
                         ?: json?.optString("delta")?.takeIf { it.isNotEmpty() && it != "null" }
-                        ?: json?.optString("text")?.takeIf { it.isNotEmpty() && it != "null" }
+                    val chunk = delta ?: json?.optString("text")?.takeIf { it.isNotEmpty() && it != "null" }
                         ?: return null
                     val kind = when (json?.optString("kind")?.lowercase()) {
                         "narration" -> SegmentKind.NARRATION
@@ -508,7 +508,8 @@ class BackendApiClient(
                         messageId = json?.optString("turn_id")?.ifBlank { json.optString("id") }?.ifBlank { null },
                         chunk = chunk,
                         kind = kind,
-                        mood = json?.optString("mood")?.ifBlank { null }
+                        mood = json?.optString("mood")?.ifBlank { null },
+                        replacesPreview = (type == "reply_chunk" || type == "mobile_reply_chunk") && delta == null
                     )
                 }
 
@@ -564,12 +565,7 @@ class BackendApiClient(
                             }
                         }
                     }
-                    val onlyMoodOrCompanion = map.keys.isNotEmpty() &&
-                        map.keys.all { it.lowercase() in setOf("mood", "companion", "blush") }
-                    SseEvent.PartialStateUpdate(
-                        fields = map,
-                        requiresBootstrapRefresh = onlyMoodOrCompanion
-                    )
+                    SseEvent.PartialStateUpdate(fields = map)
                 }
 
                 "usage", "usage_update" -> {
@@ -853,35 +849,102 @@ class BackendApiClient(
             if (isFromUser) {
                 return listOf(MessageSegment(SegmentKind.SPEECH, rawText))
             }
+            val trimmedRaw = rawText.trim()
+            if (trimmedRaw.isEmpty()) {
+                return emptyList()
+            }
+            val quoteRegex = Regex("""“([^“”]*)”|「([^「」]*)」|『([^『』]*)』""")
+            if (quoteRegex.containsMatchIn(trimmedRaw)) {
+                val out = mutableListOf<MessageSegment>()
+                var cursor = 0
+                quoteRegex.findAll(trimmedRaw).forEach { match ->
+                    if (match.range.first > cursor) {
+                        val plain = trimmedRaw.substring(cursor, match.range.first).trim()
+                        if (plain.isNotEmpty()) {
+                            splitBySentenceChunks(plain, limit = 88).forEach { chunk ->
+                                out.add(MessageSegment(SegmentKind.NARRATION, chunk))
+                            }
+                        }
+                    }
+                    val speechInner = (match.groupValues[1].ifBlank {
+                        match.groupValues[2].ifBlank { match.groupValues[3] }
+                    }).trim()
+                    if (speechInner.isNotEmpty()) {
+                        val opener = match.value.first()
+                        val closer = match.value.last()
+                        splitBySentenceChunks(speechInner, limit = 86).forEach { chunk ->
+                            out.add(MessageSegment(SegmentKind.SPEECH, "$opener$chunk$closer"))
+                        }
+                    }
+                    cursor = match.range.last + 1
+                }
+                if (cursor < trimmedRaw.length) {
+                    val tail = trimmedRaw.substring(cursor).trim()
+                    if (tail.isNotEmpty()) {
+                        splitBySentenceChunks(tail, limit = 88).forEach { chunk ->
+                            out.add(MessageSegment(SegmentKind.NARRATION, chunk))
+                        }
+                    }
+                }
+                if (out.isNotEmpty()) return out
+            }
             val regex = Regex("""（([^）]+)）|\(([^)]+)\)|\*([^*]+)\*""")
             val results = mutableListOf<MessageSegment>()
             var lastIdx = 0
-            regex.findAll(rawText).forEach { match ->
+            regex.findAll(trimmedRaw).forEach { match ->
                 if (match.range.first > lastIdx) {
-                    val speech = rawText.substring(lastIdx, match.range.first).trim()
+                    val speech = trimmedRaw.substring(lastIdx, match.range.first).trim()
                     if (speech.isNotEmpty()) {
-                        results.add(MessageSegment(SegmentKind.SPEECH, speech))
+                        splitBySentenceChunks(speech, limit = 88).forEach { chunk ->
+                            results.add(MessageSegment(SegmentKind.SPEECH, chunk))
+                        }
                     }
                 }
                 val narration = (match.groupValues[1].ifBlank {
                     match.groupValues[2].ifBlank { match.groupValues[3] }
                 }).trim()
                 if (narration.isNotEmpty()) {
-                    results.add(MessageSegment(SegmentKind.NARRATION, narration))
+                    splitBySentenceChunks(narration, limit = 88).forEach { chunk ->
+                        results.add(MessageSegment(SegmentKind.NARRATION, chunk))
+                    }
                 }
                 lastIdx = match.range.last + 1
             }
-            if (lastIdx < rawText.length) {
-                val tail = rawText.substring(lastIdx).trim()
+            if (lastIdx < trimmedRaw.length) {
+                val tail = trimmedRaw.substring(lastIdx).trim()
                 if (tail.isNotEmpty()) {
-                    results.add(MessageSegment(SegmentKind.SPEECH, tail))
+                    splitBySentenceChunks(tail, limit = 88).forEach { chunk ->
+                        results.add(MessageSegment(SegmentKind.SPEECH, chunk))
+                    }
                 }
             }
             return if (results.isEmpty()) {
-                listOf(MessageSegment(SegmentKind.SPEECH, rawText))
+                splitBySentenceChunks(trimmedRaw, limit = 88).map { MessageSegment(SegmentKind.SPEECH, it) }
             } else {
                 results
             }
+        }
+
+        private fun splitBySentenceChunks(text: String, limit: Int = 88): List<String> {
+            val cleaned = text.trim()
+            if (cleaned.isEmpty()) return emptyList()
+            if (cleaned.length <= limit) return listOf(cleaned)
+            val sentenceRegex = Regex(""".+?(?:[。！？!?…]+[”」』"']*|\n\s*\n|\z)""", RegexOption.DOT_MATCHES_ALL)
+            val sentences = sentenceRegex.findAll(cleaned).map { it.value }.toList()
+            if (sentences.isEmpty()) return listOf(cleaned)
+            val chunks = mutableListOf<String>()
+            val current = StringBuilder()
+            for (sentence in sentences) {
+                if (current.isNotEmpty() && current.length + sentence.length > limit) {
+                    val part = current.toString().trim()
+                    if (part.isNotEmpty()) chunks.add(part)
+                    current.clear()
+                }
+                current.append(sentence)
+            }
+            val tail = current.toString().trim()
+            if (tail.isNotEmpty()) chunks.add(tail)
+            return chunks.ifEmpty { listOf(cleaned) }
         }
 
         fun currentTimeLabel(): String {

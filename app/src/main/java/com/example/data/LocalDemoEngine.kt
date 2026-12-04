@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.audio.DemoVoiceLine
 import com.example.data.model.AppMode
 import com.example.data.model.BootstrapPayload
 import com.example.data.model.ChatMessage
@@ -27,7 +28,7 @@ sealed interface DemoStreamStep {
 /**
  * Local offline demo companion engine.
  * Preserves multi-segment narration/speech streaming, photo appreciation, 9-item status,
- * and dual-outfit switching without emitting fake simulated audio URLs.
+ * and dual-outfit switching with prerecorded dialogue for the demo scenarios.
  */
 class LocalDemoEngine {
 
@@ -71,7 +72,7 @@ class LocalDemoEngine {
             state = activeState(),
             piModel = piModel,
             usage = usage,
-            ttsAvailable = false,
+            ttsAvailable = true,
             avatars = emptyMap(),
             messages = activeHistory().toList()
         )
@@ -125,6 +126,7 @@ class LocalDemoEngine {
         val current = activeState()
         data class DemoOutcome(
             val segments: List<MessageSegment>,
+            val voice: DemoVoiceLine,
             val mood: String,
             val blush: Boolean,
             val nextState: KikimoraStatusState
@@ -139,9 +141,10 @@ class LocalDemoEngine {
                     ),
                     MessageSegment(
                         SegmentKind.SPEECH,
-                        "哇，这张照片拍得真好看呢，主人！光线柔和得像明信片一样……谢谢主人特地把眼前的风景分享给奇奇莫拉，我会好好记在今天的观察手账里的。"
+                        DemoVoiceLine.PHOTO.speech
                     )
                 ),
+                voice = DemoVoiceLine.PHOTO,
                 mood = "blush",
                 blush = true,
                 nextState = current.copy(
@@ -160,9 +163,10 @@ class LocalDemoEngine {
                     ),
                     MessageSegment(
                         SegmentKind.SPEECH,
-                        "呼……换好居家私服啦，主人觉得这身白裙配黑外套怎么样？感觉整个人都放松下来了呢，您也可以直接拎起或轻拍立绘和我互动哦。"
+                        DemoVoiceLine.CASUAL.speech
                     )
                 ),
+                voice = DemoVoiceLine.CASUAL,
                 mood = "smile",
                 blush = false,
                 nextState = current.copy(
@@ -184,9 +188,10 @@ class LocalDemoEngine {
                     ),
                     MessageSegment(
                         SegmentKind.SPEECH,
-                        "已经重新换回经典女仆装啦。请问主人今天有什么需要奇奇莫拉效劳的吗？红茶已经温好了，随时都可以为您端上来呢。"
+                        DemoVoiceLine.MAID.speech
                     )
                 ),
+                voice = DemoVoiceLine.MAID,
                 mood = "smile",
                 blush = false,
                 nextState = current.copy(
@@ -208,9 +213,10 @@ class LocalDemoEngine {
                     ),
                     MessageSegment(
                         SegmentKind.SPEECH,
-                        "主人今天辛苦了呢……先什么都别想，靠下来歇一会儿吧。奇奇莫拉会安静地守在这里，等您缓过气来再慢慢聊也没关系的。"
+                        DemoVoiceLine.COMFORT.speech
                     )
                 ),
+                voice = DemoVoiceLine.COMFORT,
                 mood = "blush",
                 blush = true,
                 nextState = current.copy(
@@ -222,11 +228,7 @@ class LocalDemoEngine {
             )
 
             else -> {
-                val replySpeech = if (currentMode == AppMode.ENTERTAINMENT) {
-                    "嗯嗯，我正认真听着呢！主人刚刚说的「$userText」听起来好有意思，要不我们顺着这个再多聊两句吧？"
-                } else {
-                    "明白了，主人。关于您提到的「$userText」，奇奇莫拉已经记在心里啦——您也可以试着拖动我或者双击我的猫耳和尾巴互动哦。"
-                }
+                val voice = if (currentMode == AppMode.ENTERTAINMENT) DemoVoiceLine.CASUAL_CHAT else DemoVoiceLine.CHAT
                 val narration = if (currentMode == AppMode.ENTERTAINMENT) {
                     "奇奇莫拉抱着软乎乎的抱枕轻轻晃了晃腿，外套袖口微微滑落，一双浅绿色的眼睛亮晶晶地看着主人。"
                 } else {
@@ -235,8 +237,9 @@ class LocalDemoEngine {
                 DemoOutcome(
                     segments = listOf(
                         MessageSegment(SegmentKind.NARRATION, narration),
-                        MessageSegment(SegmentKind.SPEECH, replySpeech)
+                        MessageSegment(SegmentKind.SPEECH, voice.speech)
                     ),
+                    voice = voice,
                     mood = "smile",
                     blush = false,
                     nextState = current.copy(
@@ -277,14 +280,13 @@ class LocalDemoEngine {
             costCny = usage.costCny + 0.02
         )
 
-        // Demo mode has no synthesized TTS audio -> audioUrl stays null (no fake audio bar!)
         val finalMessage = ChatMessage(
             id = UUID.randomUUID().toString(),
             isFromUser = false,
             segments = outcome.segments,
             mood = outcome.mood,
             blush = outcome.blush,
-            audioUrl = null,
+            audioUrl = outcome.voice.audioUrl,
             timestamp = BackendApiClient.currentTimeLabel()
         )
         activeHistory().add(finalMessage)

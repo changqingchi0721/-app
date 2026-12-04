@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.InteractionVoiceBank
 import com.example.audio.VoicePlaybackState
 import com.example.audio.VoicePlayer
 import com.example.audio.VoicePlayerManager
@@ -26,21 +27,27 @@ import com.example.data.model.PingResult
 import com.example.data.model.SegmentKind
 import com.example.data.model.SseEvent
 import com.example.data.model.StageOutfit
+import com.example.data.model.StageScene
 import com.example.data.model.UsageSummary
 import com.example.pet.AssetManagerPetAssetProvider
 import com.example.pet.PetAssetProvider
 import com.example.pet.PetMotionController
+import com.example.pet.PetMotionPhase
 import com.example.util.ImageCompressor
 import com.example.util.PreparedImageAttachment
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class CompanionUiState(
@@ -55,9 +62,11 @@ data class CompanionUiState(
     val avatars: Map<String, String> = emptyMap(),
     val messages: List<ChatMessage> = emptyList(),
     val streamingMessage: ChatMessage? = null,
+    val latestPetReply: ChatMessage? = null,
     val toolStatusText: String? = null,
     val isSending: Boolean = false,
-    val isStageExpanded: Boolean = false,
+    val isSwitchingMode: Boolean = false,
+    val isStageExpanded: Boolean = true,
     val manualOutfitOverride: StageOutfit? = null,
     val pendingImage: PreparedImageAttachment? = null,
     val isCompressingImage: Boolean = false,
@@ -70,6 +79,9 @@ data class CompanionUiState(
 ) {
     val activeOutfit: StageOutfit
         get() = manualOutfitOverride ?: statusState.inferOutfit(mode)
+
+    val stageScene: StageScene
+        get() = StageScene.fromId(config.stageSceneId)
 
     val isUsingRealBackend: Boolean
         get() = !config.useDemoMode && config.serverUrl.isNotBlank()
@@ -94,6 +106,7 @@ class CompanionViewModel(
 
     private val settingsRepo = SettingsRepository(application.applicationContext)
     private val demoEngine = LocalDemoEngine()
+    private val interactionVoiceBank by lazy { InteractionVoiceBank(application) }
     val petMotionController = PetMotionController(petAssetProvider)
 
     private val _uiState = MutableStateFlow(CompanionUiState())
@@ -104,18 +117,48 @@ class CompanionViewModel(
     private var streamingBuffer = StringBuilder()
 
     init {
-        viewModelScope.launch {
-            petAssetProvider.preloadCommonAssets()
+        if (autoInitialize) {
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(180L)
+                petAssetProvider.preloadCommonAssets()
+            }
         }
         viewModelScope.launch {
             voicePlayer.state.collectLatest { playback ->
                 _uiState.update { it.copy(playbackState = playback) }
             }
         }
+        viewModelScope.launch {
+            if (autoInitialize) withContext(Dispatchers.IO) { interactionVoiceBank }
+            petMotionController.state.map { motion ->
+                val actionId = when (motion.motionPhase) {
+                    PetMotionPhase.PART_REACTION ->
+                        motion.activeActionId?.takeIf { motion.presentedActionRunId == motion.actionRunId }
+                    PetMotionPhase.LANDING -> motion.activeActionId
+                    PetMotionPhase.PICKED_UP, PetMotionPhase.AIRBORNE_DRAG ->
+                        motion.activeActionId?.takeIf { it == PetMotionController.ACTION_PICKUP }
+                    PetMotionPhase.THROWN_FLIGHT -> PetMotionController.ACTION_AIRBORNE_LOOP
+                    else -> null
+                }
+                actionId?.let { it to motion.actionRunId }
+            }.distinctUntilChanged().collect { effect ->
+                if (effect == null || _uiState.value.isSending) return@collect
+                val playback = voicePlayer.state.value
+                if (playback.isPlaying || playback.isPreparing) return@collect
+                val line = interactionVoiceBank.next(effect.first) ?: return@collect
+                petMotionController.showInteractionCaption(line.text, line.captionMs)
+                voicePlayer.play("pet-interaction-${effect.second}-${effect.first}", line.audioUrl)
+            }
+        }
         if (autoInitialize) {
             viewModelScope.launch {
                 val savedConfig = settingsRepo.configFlow.first()
-                _uiState.update { it.copy(config = savedConfig) }
+                _uiState.update {
+                    it.copy(
+                        config = savedConfig,
+                        isStageExpanded = !savedConfig.dragInteractionEnabled
+                    )
+                }
                 if (savedConfig.useDemoMode || savedConfig.serverUrl.isBlank()) {
                     activateDemoMode()
                 } else {
@@ -183,6 +226,32 @@ class CompanionViewModel(
         }
     }
 
+    fun setStageScene(scene: StageScene) {
+        if (_uiState.value.config.stageSceneId == scene.id) return
+        _uiState.update { it.copy(config = it.config.copy(stageSceneId = scene.id)) }
+        viewModelScope.launch {
+            settingsRepo.setStageSceneId(scene.id)
+        }
+    }
+
+    fun setDragInteractionEnabled(enabled: Boolean) {
+        petMotionController.resetPosition()
+        _uiState.update {
+            it.copy(
+                config = it.config.copy(dragInteractionEnabled = enabled),
+                isStageExpanded = !enabled,
+                bannerNotice = if (enabled) {
+                    "已开启桌宠拖曳互动，可自由拎起、拖曳与甩飞"
+                } else {
+                    "已切换为日常大屏互动模式"
+                }
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.setDragInteractionEnabled(enabled)
+        }
+    }
+
     fun resetPetPosition() {
         petMotionController.resetPosition()
         _uiState.update { it.copy(bannerNotice = "立绘已复位到默认展台位置") }
@@ -201,15 +270,15 @@ class CompanionViewModel(
     }
 
     fun setAutoPlayVoice(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                config = it.config.copy(autoPlayVoice = enabled),
+                bannerNotice = if (enabled) "已开启语音自动播报" else "已关闭语音自动播报（仍可手动点播）"
+            )
+        }
+        if (!enabled) voicePlayer.stop()
         viewModelScope.launch {
             settingsRepo.setAutoPlayVoice(enabled)
-            _uiState.update {
-                it.copy(
-                    config = it.config.copy(autoPlayVoice = enabled),
-                    bannerNotice = if (enabled) "已开启语音自动播报" else "已关闭语音自动播报（仍可手动点播）"
-                )
-            }
-            if (!enabled) voicePlayer.stop()
         }
     }
 
@@ -319,13 +388,17 @@ class CompanionViewModel(
         }
     }
 
-    fun sendMessage(rawText: String, overrideImageDataUrl: String? = null) {
+    fun sendMessage(rawText: String, overrideImageDataUrl: String? = null): Boolean {
         val trimmed = rawText.trim()
         val image = _uiState.value.pendingImage
         val effectiveImageDataUrl = overrideImageDataUrl ?: image?.dataUrl
         val previewImage = image?.previewUri?.toString() ?: overrideImageDataUrl
-        if (trimmed.isEmpty() && effectiveImageDataUrl == null) return
-        if (_uiState.value.isSending) return
+        val state = _uiState.value
+        if ((trimmed.isEmpty() && effectiveImageDataUrl == null) || state.isSending || state.isSwitchingMode) return false
+        if (voicePlayer.state.value.activeMessageId?.startsWith("pet-interaction-") == true) {
+            voicePlayer.stop()
+        }
+        petMotionController.clearReactionWhisper()
 
         val displayText = if (trimmed.isEmpty()) "（分享了一张照片）" else trimmed
         val userMsg = ChatMessage(
@@ -342,6 +415,7 @@ class CompanionViewModel(
                 pendingImage = null,
                 isSending = true,
                 streamingMessage = null,
+                latestPetReply = null,
                 toolStatusText = "奇奇莫拉正在想呢…",
                 bannerNotice = null
             )
@@ -353,46 +427,48 @@ class CompanionViewModel(
         } else {
             sendMessageInDemo(userMsg, displayText, hasImage = effectiveImageDataUrl != null)
         }
+        return true
     }
 
     fun switchMode(targetMode: AppMode) {
-        val previousMode = _uiState.value.mode
-        if (previousMode == targetMode) return
+        val current = _uiState.value
+        if (current.mode == targetMode || current.isSwitchingMode || current.isSending) return
 
-        if (!_uiState.value.isUsingRealBackend) {
+        if (!current.isUsingRealBackend) {
             val payload = demoEngine.switchMode(targetMode)
             applyBootstrap(payload)
             return
         }
 
-        // Optimistic preview, strictly rolled back to previousMode on failure
-        _uiState.update { it.copy(mode = targetMode, manualOutfitOverride = null) }
+        _uiState.update { it.copy(isSwitchingMode = true, bannerNotice = null) }
         viewModelScope.launch {
-            val cfg = _uiState.value.config
-            apiClient.sendControl(
-                baseUrl = cfg.serverUrl,
-                token = cfg.token,
-                payload = BackendApiClient.buildModeControlBody(targetMode)
-            ).onSuccess { control ->
-                val confirmedMode = control.mode ?: targetMode
-                _uiState.update { state ->
-                    state.copy(
-                        mode = confirmedMode,
-                        messages = control.history ?: state.messages,
-                        statusState = control.state ?: state.statusState,
-                        manualOutfitOverride = null
-                    )
+            val cfg = current.config
+            try {
+                apiClient.sendControl(
+                    baseUrl = cfg.serverUrl,
+                    token = cfg.token,
+                    payload = BackendApiClient.buildModeControlBody(targetMode)
+                ).onSuccess { control ->
+                    val confirmedMode = control.mode ?: targetMode
+                    _uiState.update { state ->
+                        state.copy(
+                            mode = confirmedMode,
+                            messages = control.history ?: state.messages,
+                            latestPetReply = null,
+                            statusState = control.state ?: state.statusState,
+                            manualOutfitOverride = null
+                        )
+                    }
+                    if (control.history == null) {
+                        syncBootstrap(cfg, confirmedMode, silent = true)
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(bannerNotice = "切换模式失败：${err.message ?: "请检查后端连接"}")
+                    }
                 }
-                if (control.history == null) {
-                    syncBootstrap(cfg, confirmedMode, silent = true)
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        mode = previousMode,
-                        bannerNotice = "切换模式失败：${err.message ?: "已恢复先前模式"}"
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(isSwitchingMode = false) }
             }
         }
     }
@@ -484,6 +560,7 @@ class CompanionViewModel(
                 _uiState.update { state ->
                     state.copy(
                         messages = control.history ?: emptyList(),
+                        latestPetReply = null,
                         statusState = control.state ?: state.statusState,
                         bannerNotice = "已清空短会话记录"
                     )
@@ -540,7 +617,7 @@ class CompanionViewModel(
         val res = apiClient.bootstrap(config.serverUrl, config.token, mode)
         return res.fold(
             onSuccess = { payload ->
-                applyBootstrap(payload)
+                applyBootstrap(payload, preserveManualOutfit = silent)
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.CONNECTED,
@@ -572,7 +649,7 @@ class CompanionViewModel(
             while (true) {
                 if (!_uiState.value.isUsingRealBackend) break
                 apiClient.openEventStream(config.serverUrl, config.token).collect { event ->
-                    handleSseEvent(event, config)
+                    handleSseEvent(event)
                     if (event is SseEvent.Connected) {
                         retryDelayMs = 2000L
                     }
@@ -584,7 +661,7 @@ class CompanionViewModel(
         }
     }
 
-    internal fun handleSseEvent(event: SseEvent, config: ConnectionConfig = _uiState.value.config) {
+    internal fun handleSseEvent(event: SseEvent) {
         when (event) {
             is SseEvent.Connected -> {
                 sseConnected = true
@@ -611,6 +688,7 @@ class CompanionViewModel(
                     }
                     state.copy(
                         messages = if (exists) state.messages else state.messages + msg,
+                        latestPetReply = if (exists) state.latestPetReply else msg,
                         bannerNotice = "奇奇莫拉主动发来了一条新消息"
                     )
                 }
@@ -620,7 +698,12 @@ class CompanionViewModel(
             }
 
             is SseEvent.BotModeUpdate -> {
-                _uiState.update { it.copy(mode = event.mode, manualOutfitOverride = null) }
+                _uiState.update { state ->
+                    state.copy(
+                        mode = event.mode,
+                        manualOutfitOverride = if (event.mode != state.mode) null else state.manualOutfitOverride
+                    )
+                }
             }
 
             is SseEvent.ChatOptionUpdate -> {
@@ -652,8 +735,7 @@ class CompanionViewModel(
                 _uiState.update { state ->
                     val merged = BackendApiClient.mergeStatusState(state.statusState, event.fields)
                     state.copy(
-                        statusState = merged,
-                        manualOutfitOverride = null
+                        statusState = merged
                     )
                 }
                 val moodVal = event.fields["mood"]?.toString()
@@ -662,11 +744,6 @@ class CompanionViewModel(
                 val blushVal = event.fields["blush"] as? Boolean ?: false
                 petMotionController.applyReplyExpression(moodVal, blushVal)
 
-                if (event.requiresBootstrapRefresh && _uiState.value.isUsingRealBackend) {
-                    viewModelScope.launch {
-                        syncBootstrap(config, _uiState.value.mode, silent = true)
-                    }
-                }
             }
 
             is SseEvent.UsageUpdate -> {
@@ -687,6 +764,12 @@ class CompanionViewModel(
     }
 
     private fun handleSseChunk(event: SseEvent.ReplyChunk) {
+        if (event.replacesPreview) {
+            if (event.chunk.endsWith("…") && streamingBuffer.length > event.chunk.length) {
+                return
+            }
+            streamingBuffer.clear()
+        }
         streamingBuffer.append(event.chunk)
         val segments = if (event.kind != null) {
             listOf(MessageSegment(event.kind, streamingBuffer.toString()))
@@ -733,9 +816,9 @@ class CompanionViewModel(
                     }
                     state.copy(
                         messages = if (alreadyAdded) state.messages else state.messages + replyMsg,
+                        latestPetReply = replyMsg,
                         mode = turn.mode ?: state.mode,
                         statusState = updatedStatus,
-                        manualOutfitOverride = null,
                         streamingMessage = null,
                         toolStatusText = null,
                         isSending = false
@@ -785,15 +868,16 @@ class CompanionViewModel(
                         _uiState.update { state ->
                             state.copy(
                                 messages = state.messages + step.message,
+                                latestPetReply = step.message,
                                 statusState = step.updatedState,
                                 usage = step.updatedUsage,
-                                manualOutfitOverride = null,
                                 streamingMessage = null,
                                 toolStatusText = null,
                                 isSending = false
                             )
                         }
                         petMotionController.applyReplyExpression(step.message.mood, step.message.blush)
+                        maybeAutoPlay(step.message)
                     }
                 }
             }
@@ -807,7 +891,7 @@ class CompanionViewModel(
         voicePlayer.playAutoOnce(message.id, audio, _uiState.value.config.token)
     }
 
-    private fun applyBootstrap(payload: BootstrapPayload) {
+    private fun applyBootstrap(payload: BootstrapPayload, preserveManualOutfit: Boolean = false) {
         _uiState.update {
             it.copy(
                 mode = payload.mode,
@@ -818,7 +902,8 @@ class CompanionViewModel(
                 ttsAvailable = payload.ttsAvailable,
                 avatars = payload.avatars,
                 messages = payload.messages,
-                manualOutfitOverride = null
+                latestPetReply = null,
+                manualOutfitOverride = if (preserveManualOutfit) it.manualOutfitOverride else null
             )
         }
         petMotionController.applyReplyExpression(payload.state.mood, blush = false)

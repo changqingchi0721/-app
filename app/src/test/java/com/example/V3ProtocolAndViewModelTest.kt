@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.example.audio.DemoVoiceLine
 import com.example.audio.VoicePlaybackState
 import com.example.audio.VoicePlayer
 import com.example.audio.VoicePlayerManager
@@ -19,6 +20,8 @@ import com.example.data.model.PiModelPreset
 import com.example.data.model.PingResult
 import com.example.data.model.SegmentKind
 import com.example.data.model.SseEvent
+import com.example.data.model.StageOutfit
+import com.example.data.model.StageScene
 import com.example.data.model.UsageSummary
 import com.example.pet.AssetManagerPetAssetProvider
 import com.example.ui.CompanionViewModel
@@ -62,6 +65,39 @@ class V3ProtocolAndViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `typed demo replies and head reactions use playable local audio`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val player = FakeVoicePlayer()
+        val vm = CompanionViewModel(
+            app, FakeV3Backend(), player, AssetManagerPetAssetProvider(app),
+            autoInitialize = false
+        )
+        assertFalse(vm.sendMessage(" "))
+        assertTrue(vm.sendMessage("输入框联调"))
+        assertFalse(vm.sendMessage("忙时重复提交"))
+        advanceUntilIdle()
+
+        val reply = vm.uiState.value.messages.last()
+        assertEquals(reply, vm.uiState.value.latestPetReply)
+        assertEquals(DemoVoiceLine.CHAT.speech, reply.segments.last().text)
+        assertEquals(DemoVoiceLine.CHAT.audioUrl, player.autoPlayCalls.single().second)
+        assertTrue(VoicePlayerManager.isPlayableAudioUrl(reply.audioUrl))
+
+        vm.petMotionController.updateBounds(1000f, 1500f, 300f, 400f)
+        vm.petMotionController.onDoubleTap(145f, 48f, StageOutfit.MAID)
+        advanceUntilIdle()
+        assertTrue(player.manualToggleCalls.isEmpty())
+        val reaction = vm.petMotionController.state.value
+        val actionId = requireNotNull(reaction.activeActionId)
+        vm.petMotionController.onActionFramePresented(actionId, reaction.actionRunId)
+        advanceUntilIdle()
+        val audio = player.manualToggleCalls.single().second
+        assertTrue(VoicePlayerManager.isPlayableAudioUrl(audio))
+        assertTrue(audio.contains("/raw/pet_voice_${actionId}_"))
+        assertFalse(vm.petMotionController.state.value.reactionWhisper.isNullOrBlank())
     }
 
     @Test
@@ -193,6 +229,12 @@ class V3ProtocolAndViewModelTest {
         advanceUntilIdle()
         assertEquals("正在查日程", vm.uiState.value.toolStatusText ?: "正在查日程")
         assertTrue(vm.uiState.value.streamingMessage != null)
+        val snapshot = BackendApiClient.parseSseEvent(
+            "reply_chunk", """{"text":"主人，今天很开心。"}""", cfg.serverUrl, cfg.token
+        ) as SseEvent.ReplyChunk
+        fakeBackend.emitSse(snapshot)
+        advanceUntilIdle()
+        assertEquals("主人，今天很开心。", vm.uiState.value.streamingMessage?.segments?.single()?.text)
 
         // Complete POST with authoritative envelope reply
         val replyJson = """
@@ -313,11 +355,169 @@ class V3ProtocolAndViewModelTest {
     }
 
     @Test
+    fun `drag interaction defaults off for large stage mode and toggles cleanly`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = CompanionViewModel(
+            application = app,
+            apiClient = FakeV3Backend(),
+            voicePlayer = FakeVoicePlayer(),
+            petAssetProvider = AssetManagerPetAssetProvider(app),
+            autoInitialize = false
+        )
+
+        assertFalse(vm.uiState.value.config.dragInteractionEnabled)
+        assertTrue(vm.uiState.value.isStageExpanded)
+
+        vm.setDragInteractionEnabled(true)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.config.dragInteractionEnabled)
+        assertFalse(vm.uiState.value.isStageExpanded)
+
+        vm.setDragInteractionEnabled(false)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.config.dragInteractionEnabled)
+        assertTrue(vm.uiState.value.isStageExpanded)
+    }
+
+    @Test
     fun `voice url guard rejects fake demo urls and accepts real http urls`() {
         assertFalse(VoicePlayerManager.isPlayableAudioUrl(null))
         assertFalse(VoicePlayerManager.isPlayableAudioUrl(""))
         assertFalse(VoicePlayerManager.isPlayableAudioUrl("demo://voice/123"))
         assertTrue(VoicePlayerManager.isPlayableAudioUrl("https://v3.example.com/api/mobile/audio/1.wav?token=abc"))
+    }
+
+    @Test
+    fun `manual outfit override persists across replies state patches and silent resume until mode switch`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val fakeBackend = FakeV3Backend()
+        val vm = CompanionViewModel(
+            application = app,
+            apiClient = fakeBackend,
+            voicePlayer = FakeVoicePlayer(),
+            petAssetProvider = AssetManagerPetAssetProvider(app),
+            autoInitialize = false
+        )
+        val cfg = ConnectionConfig("https://v3.example.com", "tok123", useDemoMode = false, autoPlayVoice = false)
+        vm.configureForTest(cfg)
+        advanceUntilIdle()
+
+        assertEquals(StageOutfit.MAID, vm.uiState.value.activeOutfit)
+        vm.toggleOutfitPreview()
+        assertEquals(StageOutfit.CASUAL, vm.uiState.value.activeOutfit)
+
+        fakeBackend.emitSse(
+            BackendApiClient.parseSseEvent("state_update", """{"服装":"经典黑白荷叶边女仆装"}""", cfg.serverUrl, cfg.token)!!
+        )
+        advanceUntilIdle()
+        assertEquals(StageOutfit.CASUAL, vm.uiState.value.activeOutfit)
+
+        val deferredReply = CompletableDeferred<Result<ChatTurnResponse>>()
+        fakeBackend.nextChatDeferred = deferredReply
+        vm.sendMessage("继续聊聊")
+        advanceUntilIdle()
+        val replyTurn = BackendApiClient.parseChatTurnData(
+            BackendApiClient.unwrapEnvelope(
+                """{"ok":true,"data":{"turn_id":"t-200","reply_text":"「嗯嗯，主人在看呢。」","mood":"smile","mode":"chat","state":{"服装":"经典黑白荷叶边女仆装"}},"error":null}"""
+            ),
+            cfg.serverUrl,
+            cfg.token
+        )
+        deferredReply.complete(Result.success(replyTurn))
+        advanceUntilIdle()
+        assertEquals(StageOutfit.CASUAL, vm.uiState.value.activeOutfit)
+
+        vm.onAppResumed()
+        advanceUntilIdle()
+        assertEquals(StageOutfit.CASUAL, vm.uiState.value.activeOutfit)
+
+        fakeBackend.emitSse(
+            BackendApiClient.parseSseEvent("bot_mode_update", """{"bot_mode":"entertainment"}""", cfg.serverUrl, cfg.token)!!
+        )
+        advanceUntilIdle()
+        assertEquals(AppMode.ENTERTAINMENT, vm.uiState.value.mode)
+        assertNull(vm.uiState.value.manualOutfitOverride)
+    }
+
+    @Test
+    fun `mobile_reply_chunk streams full segments and ignores shorter ellipsis reply_chunk`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val fakeBackend = FakeV3Backend()
+        val vm = CompanionViewModel(
+            application = app,
+            apiClient = fakeBackend,
+            voicePlayer = FakeVoicePlayer(),
+            petAssetProvider = AssetManagerPetAssetProvider(app),
+            autoInitialize = false
+        )
+        val cfg = ConnectionConfig("https://v3.example.com", "tok123", useDemoMode = false, autoPlayVoice = false)
+        vm.configureForTest(cfg)
+        advanceUntilIdle()
+
+        fakeBackend.nextChatDeferred = CompletableDeferred()
+        vm.sendMessage("分段流式")
+        advanceUntilIdle()
+
+        val fullChunk = BackendApiClient.parseSseEvent(
+            "mobile_reply_chunk",
+            """{"text":"猫耳轻轻晃了晃。「第一句流式内容，」她又往前凑了半步。「第二句也实时出来了。」"}""",
+            cfg.serverUrl,
+            cfg.token
+        ) as SseEvent.ReplyChunk
+        val shortEllipsisChunk = BackendApiClient.parseSseEvent(
+            "reply_chunk",
+            """{"text":"猫耳轻轻晃了晃…"}""",
+            cfg.serverUrl,
+            cfg.token
+        ) as SseEvent.ReplyChunk
+
+        fakeBackend.emitSse(fullChunk)
+        fakeBackend.emitSse(shortEllipsisChunk)
+        advanceUntilIdle()
+
+        val streamed = requireNotNull(vm.uiState.value.streamingMessage)
+        assertTrue(streamed.segments.size >= 3)
+        assertTrue(streamed.segments.any { it.kind == SegmentKind.SPEECH && it.text.contains("第二句也实时出来了") })
+    }
+
+    @Test
+    fun `splitNaturalSegments parses quotes narration and splits long paragraphs under 88 chars`() {
+        val longPara = "主人今天忙完啦。" + "奇奇莫拉一直在这里乖乖等着主人呢。".repeat(6) + "终于等到主人回来了。"
+        val raw = "她抬头看着主人。（耳朵微微颤了一下）\n「先喝口温茶歇一歇好不好？」\n\n$longPara"
+        val segments = BackendApiClient.splitNaturalSegments(raw, isFromUser = false)
+        assertTrue(segments.any { it.kind == SegmentKind.NARRATION && it.text.contains("耳朵微微颤了一下") })
+        assertTrue(segments.any { it.kind == SegmentKind.SPEECH && it.text.contains("先喝口温茶歇一歇好不好") })
+        assertTrue(segments.size >= 4)
+        assertTrue(segments.all { it.text.length <= 88 })
+    }
+
+    @Test
+    fun `manual stage scene switch keeps its own state and leaves the backend scene alone`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = CompanionViewModel(
+            application = app,
+            apiClient = FakeV3Backend(),
+            voicePlayer = FakeVoicePlayer(),
+            petAssetProvider = AssetManagerPetAssetProvider(app),
+            autoInitialize = false
+        )
+
+        assertEquals(StageScene.BEDROOM, vm.uiState.value.stageScene)
+        assertEquals(StageScene.BEDROOM, StageScene.fromId("not-a-scene"))
+
+        vm.setStageScene(StageScene.BATHROOM)
+        advanceUntilIdle()
+        assertEquals(StageScene.BATHROOM, vm.uiState.value.stageScene)
+        assertEquals(StageScene.BATHROOM.id, vm.uiState.value.config.stageSceneId)
+        // the top bar label comes from the chosen scene, not from the backend state
+        assertEquals("暖阳客厅", vm.uiState.value.statusState.scene)
+
+        // backend state updates must not drag the manual scene back
+        vm.handleSseEvent(
+            SseEvent.PartialStateUpdate(mapOf("场景" to "auto"))
+        )
+        advanceUntilIdle()
+        assertEquals(StageScene.BATHROOM, vm.uiState.value.stageScene)
     }
 
     private class FakeV3Backend : CompanionBackendClient {

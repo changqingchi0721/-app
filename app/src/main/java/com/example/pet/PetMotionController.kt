@@ -7,15 +7,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.random.Random
 
-enum class PetMotionPhase(val badgeLabel: String) {
-    IDLE("待机"),
-    PICKED_UP("拎起"),
-    AIRBORNE_DRAG("空中循环"),
-    THROWN_FLIGHT("惯性飞行"),
-    LANDING("松手落地"),
-    PART_REACTION("部位反应"),
-    REPLY_ACTION("回复动作")
+enum class PetMotionPhase {
+    IDLE,
+    BLUSH_IDLE,
+    PICKED_UP,
+    AIRBORNE_DRAG,
+    THROWN_FLIGHT,
+    LANDING,
+    PART_REACTION,
+    REPLY_ACTION
 }
 
 data class PawFeedbackState(
@@ -27,6 +30,8 @@ data class PawFeedbackState(
 data class PetInteractionState(
     val motionPhase: PetMotionPhase = PetMotionPhase.IDLE,
     val activeActionId: String? = null,
+    val actionRunId: Long = 0,
+    val presentedActionRunId: Long? = null,
     val activeBodyPart: PetBodyPart? = null,
     val expressionId: String = "neutral",
     val blushActive: Boolean = false,
@@ -34,11 +39,10 @@ data class PetInteractionState(
     val offsetY: Float = 0f,
     val velocityX: Float = 0f,
     val velocityY: Float = 0f,
-    val rotationDeg: Float = 0f,
-    val squashX: Float = 1f,
-    val squashY: Float = 1f,
     val hasCustomPosition: Boolean = false,
     val reactionWhisper: String? = null,
+    val reactionWhisperMs: Long = 0,
+    val blushIdleMs: Long = 0,
     val pawFeedback: PawFeedbackState? = null,
     val pendingReplyActions: List<String> = emptyList(),
     val lastProcessedTurnId: String? = null
@@ -66,22 +70,27 @@ class PetMotionController(
     private var viewportH = 0f
     private var petW = 0f
     private var petH = 0f
+    private var pixelsPerDp = 1f
     private var defaultRestX = 0f
     private var defaultRestY = 0f
     private var pawSeq = 0L
+    private var restingExpressionId = "neutral"
+    private var restingBlush = false
 
     fun updateBounds(
         viewportWidthPx: Float,
         viewportHeightPx: Float,
         petWidthPx: Float,
         petHeightPx: Float,
-        centerHorizontallyByDefault: Boolean = false
+        centerHorizontallyByDefault: Boolean = false,
+        density: Float = 1f
     ) {
         if (viewportWidthPx <= 0f || viewportHeightPx <= 0f || petWidthPx <= 0f || petHeightPx <= 0f) return
         viewportW = viewportWidthPx
         viewportH = viewportHeightPx
         petW = petWidthPx
         petH = petHeightPx
+        pixelsPerDp = density
 
         val maxX = (viewportW - petW).coerceAtLeast(0f)
         val maxY = (viewportH - petH).coerceAtLeast(0f)
@@ -92,7 +101,7 @@ class PetMotionController(
         } else {
             (maxX - sideMargin).coerceIn(0f, maxX)
         }
-        defaultRestY = maxY
+        defaultRestY = (maxY - 12f * pixelsPerDp).coerceAtLeast(0f)
 
         _state.update { cur ->
             if (!cur.hasCustomPosition) {
@@ -108,78 +117,62 @@ class PetMotionController(
 
     fun onGrabStart() {
         _state.update { cur ->
+            val catching = cur.motionPhase == PetMotionPhase.THROWN_FLIGHT
             cur.copy(
-                motionPhase = PetMotionPhase.PICKED_UP,
-                activeActionId = ACTION_PICKUP,
+                motionPhase = if (catching) PetMotionPhase.AIRBORNE_DRAG else PetMotionPhase.PICKED_UP,
+                activeActionId = if (catching) ACTION_AIRBORNE_LOOP else ACTION_PICKUP,
+                actionRunId = if (catching) cur.actionRunId else cur.actionRunId + 1,
                 activeBodyPart = null,
                 velocityX = 0f,
                 velocityY = 0f,
-                rotationDeg = 0f,
-                squashX = 0.95f,
-                squashY = 1.05f,
                 hasCustomPosition = true,
                 reactionWhisper = null
             )
         }
     }
 
-    fun onDragDelta(dx: Float, dy: Float) {
-        val maxX = (viewportW - petW).coerceAtLeast(0f)
-        val maxY = (viewportH - petH).coerceAtLeast(0f)
+    fun onDragTo(x: Float, y: Float) {
         _state.update { cur ->
-            val nextX = (cur.offsetX + dx).coerceIn(0f, maxX)
-            val nextY = (cur.offsetY + dy).coerceIn(0f, maxY)
-            val targetTilt = (-dx * 0.45f).coerceIn(-16f, 16f)
-            val smoothTilt = cur.rotationDeg * 0.72f + targetTilt * 0.28f
             cur.copy(
                 motionPhase = PetMotionPhase.AIRBORNE_DRAG,
-                activeActionId = ACTION_AIRBORNE_LOOP,
-                offsetX = nextX,
-                offsetY = nextY,
-                velocityX = 0f,
-                velocityY = 0f,
-                rotationDeg = smoothTilt,
-                squashX = 0.96f,
-                squashY = 1.04f,
+                activeActionId = if (cur.activeActionId == ACTION_PICKUP) ACTION_PICKUP else ACTION_AIRBORNE_LOOP,
+                offsetX = x,
+                offsetY = y,
                 hasCustomPosition = true
             )
         }
     }
 
-    fun onDragRelease(velocityXPxPerSec: Float, velocityYPxPerSec: Float) {
-        val maxY = (viewportH - petH).coerceAtLeast(0f)
-        val cur = _state.value
-        val speed = hypot(velocityXPxPerSec, velocityYPxPerSec)
-        val isFlick = speed >= THROW_VELOCITY_THRESHOLD
-        val isAboveFloor = cur.offsetY < (maxY - 4f)
+    fun finishPickup() {
+        _state.update { cur ->
+            if (cur.activeActionId != ACTION_PICKUP || !cur.isUserInteracting) return@update cur
+            cur.copy(activeActionId = ACTION_AIRBORNE_LOOP)
+        }
+    }
 
-        if (isFlick) {
-            val clampedVx = velocityXPxPerSec.coerceIn(-MAX_THROW_SPEED, MAX_THROW_SPEED)
-            val clampedVy = velocityYPxPerSec.coerceIn(-MAX_THROW_SPEED, MAX_THROW_SPEED)
-            _state.update {
-                it.copy(
-                    motionPhase = PetMotionPhase.THROWN_FLIGHT,
-                    activeActionId = ACTION_AIRBORNE_LOOP,
-                    velocityX = clampedVx,
-                    velocityY = clampedVy,
-                    squashX = 0.96f,
-                    squashY = 1.04f
+    fun onDragRelease(velocityXPxPerSec: Float, velocityYPxPerSec: Float) {
+        val scaledSpeed = hypot(velocityXPxPerSec, velocityYPxPerSec) * 0.42f
+        if (scaledSpeed < 360f * pixelsPerDp) {
+            val reachX = minOf(petW, viewportW) / 2f
+            val reachY = minOf(petH, viewportH) / 2f
+            _state.update { cur ->
+                cur.copy(
+                    offsetX = cur.offsetX.coerceIn(reachX - petW, viewportW - reachX),
+                    offsetY = cur.offsetY.coerceIn(reachY - petH, viewportH - reachY)
                 )
             }
-        } else if (isAboveFloor) {
-            // Slow release above floor: gently fall under gravity -> landing -> idle
-            _state.update {
-                it.copy(
-                    motionPhase = PetMotionPhase.THROWN_FLIGHT,
-                    activeActionId = ACTION_AIRBORNE_LOOP,
-                    velocityX = velocityXPxPerSec * 0.15f,
-                    velocityY = velocityYPxPerSec.coerceAtLeast(0f) * 0.15f,
-                    squashX = 0.98f,
-                    squashY = 1.02f
-                )
-            }
-        } else {
             enterLanding()
+            return
+        }
+
+        val ratio = 0.42f * minOf(1f, 950f * pixelsPerDp / scaledSpeed)
+        _state.update { cur ->
+            cur.copy(
+                motionPhase = PetMotionPhase.THROWN_FLIGHT,
+                activeActionId = ACTION_AIRBORNE_LOOP,
+                velocityX = velocityXPxPerSec * ratio,
+                velocityY = velocityYPxPerSec * ratio
+            )
         }
     }
 
@@ -192,58 +185,34 @@ class PetMotionController(
         if (cur.motionPhase != PetMotionPhase.THROWN_FLIGHT) return false
         val dt = dtSeconds.coerceIn(0.001f, 0.05f)
         val maxX = (viewportW - petW).coerceAtLeast(0f)
-        val maxY = (viewportH - petH).coerceAtLeast(0f)
-
-        var vx = cur.velocityX * AIR_DRAG
-        var vy = cur.velocityY + GRAVITY_PX_PER_SEC2 * dt
+        val ground = defaultRestY
+        var vx = cur.velocityX * 0.988f.pow(dt * 60f)
+        var vy = cur.velocityY + (2000f * pixelsPerDp) * dt
         var nextX = cur.offsetX + vx * dt
         var nextY = cur.offsetY + vy * dt
 
-        // Bounce cleanly off left/right viewport edges so pet never leaves screen
         if (nextX <= 0f) {
             nextX = 0f
-            vx = abs(vx) * WALL_RESTITUTION
+            vx = abs(vx) * 0.45f
         } else if (nextX >= maxX) {
             nextX = maxX
-            vx = -abs(vx) * WALL_RESTITUTION
+            vx = -abs(vx) * 0.45f
         }
 
-        // Bounce off ceiling
         if (nextY <= 0f) {
             nextY = 0f
-            vy = abs(vy) * WALL_RESTITUTION
+            vy = abs(vy) * 0.35f
         }
 
-        // Floor contact -> landing squash & settle
-        if (nextY >= maxY) {
-            nextY = maxY
+        if (nextY >= ground) {
+            nextY = ground
             val impactVy = abs(vy)
-            if (impactVy > BOUNCE_STOP_VELOCITY) {
-                vy = -impactVy * FLOOR_RESTITUTION
-                vx *= 0.72f
-                _state.update {
-                    it.copy(
-                        offsetX = nextX,
-                        offsetY = nextY,
-                        velocityX = vx,
-                        velocityY = vy,
-                        rotationDeg = (vx / 140f).coerceIn(-12f, 12f),
-                        squashX = 1.06f,
-                        squashY = 0.94f
-                    )
-                }
-                return true
+            if (impactVy > 480f * pixelsPerDp) {
+                vy = -impactVy * 0.18f
+                vx *= 0.65f
             } else {
-                _state.update {
-                    it.copy(
-                        offsetX = nextX,
-                        offsetY = maxY,
-                        velocityX = 0f,
-                        velocityY = 0f
-                    )
-                }
-                enterLanding()
-                return false
+                vy = 0f
+                vx *= 0.78f.pow(dt * 60f)
             }
         }
 
@@ -252,11 +221,12 @@ class PetMotionController(
                 offsetX = nextX,
                 offsetY = nextY,
                 velocityX = vx,
-                velocityY = vy,
-                rotationDeg = (vx / 110f).coerceIn(-16f, 16f),
-                squashX = 0.97f,
-                squashY = 1.03f
+                velocityY = vy
             )
+        }
+        if (nextY >= ground && abs(vy) < 40f * pixelsPerDp && abs(vx) < 110f * pixelsPerDp) {
+            enterLanding()
+            return false
         }
         return true
     }
@@ -267,17 +237,14 @@ class PetMotionController(
                 motionPhase = PetMotionPhase.LANDING,
                 activeActionId = ACTION_LANDING,
                 velocityX = 0f,
-                velocityY = 0f,
-                rotationDeg = 0f,
-                squashX = 1.08f,
-                squashY = 0.92f
+                velocityY = 0f
             )
         }
     }
 
-    fun finishLanding() {
+    fun finishLanding(outfit: StageOutfit = StageOutfit.MAID) {
         if (_state.value.motionPhase != PetMotionPhase.LANDING) return
-        returnToIdleOrPlayQueued()
+        returnToIdleOrPlayQueued(outfit, blush = true)
     }
 
     fun onSingleTap(localX: Float, localY: Float) {
@@ -301,43 +268,58 @@ class PetMotionController(
 
     fun onDoubleTap(localX: Float, localY: Float, outfit: StageOutfit): PetHitZone? {
         if (petW <= 0f || petH <= 0f) return null
+        val current = _state.value
+        if (current.isUserInteracting || current.motionPhase == PetMotionPhase.PART_REACTION ||
+            current.motionPhase == PetMotionPhase.REPLY_ACTION
+        ) return null
         val nx = (localX / petW).coerceIn(0f, 1f)
         val ny = (localY / petH).coerceIn(0f, 1f)
-        val hit = assetProvider.hitTest(outfit, nx, ny) ?: return null
-
-        val causesBlush = hit.part == PetBodyPart.EARS ||
-            hit.part == PetBodyPart.CHEEK ||
-            hit.part == PetBodyPart.CHEST ||
-            hit.part == PetBodyPart.TAIL
-
-        val tilt = when (hit.part) {
-            PetBodyPart.EARS -> -6f
-            PetBodyPart.HEAD -> 4f
-            PetBodyPart.TAIL -> 7f
-            PetBodyPart.BELLY -> -5f
-            else -> 3f
-        }
+        val hit = assetProvider.hitTest(outfit, nx, ny)
+        val actionId = assetProvider.chooseInteraction(outfit, hit) ?: return null
+        val causesBlush = assetProvider.blushesAfter(actionId)
 
         _state.update { cur ->
             cur.copy(
                 motionPhase = PetMotionPhase.PART_REACTION,
-                activeActionId = hit.reactionActionId,
-                activeBodyPart = hit.part,
+                activeActionId = actionId,
+                actionRunId = cur.actionRunId + 1,
+                activeBodyPart = hit?.part,
                 expressionId = if (causesBlush) "blush" else "smile",
-                blushActive = causesBlush || cur.blushActive,
-                rotationDeg = tilt,
-                squashX = 1.04f,
-                squashY = 0.96f,
-                reactionWhisper = "${hit.label} · ${hit.part.reactionHint}"
+                blushActive = causesBlush,
+                reactionWhisper = null
             )
         }
         return hit
     }
 
-    fun finishReactionOrAction() {
-        val phase = _state.value.motionPhase
+    fun finishReactionOrAction(outfit: StageOutfit = StageOutfit.MAID) {
+        val current = _state.value
+        val phase = current.motionPhase
         if (phase != PetMotionPhase.PART_REACTION && phase != PetMotionPhase.REPLY_ACTION) return
-        returnToIdleOrPlayQueued()
+        val marked = current.activeActionId?.let(assetProvider::blushesAfter) ?: false
+        returnToIdleOrPlayQueued(outfit, marked || (phase == PetMotionPhase.REPLY_ACTION && restingBlush))
+    }
+
+    fun onActionFramePresented(actionId: String, runId: Long) {
+        _state.update { cur ->
+            if ((cur.motionPhase == PetMotionPhase.PART_REACTION || cur.motionPhase == PetMotionPhase.BLUSH_IDLE) &&
+                cur.activeActionId == actionId && cur.actionRunId == runId
+            ) cur.copy(presentedActionRunId = runId)
+            else cur
+        }
+    }
+
+    fun showInteractionCaption(text: String, durationMs: Long) {
+        _state.update { it.copy(reactionWhisper = text, reactionWhisperMs = durationMs) }
+    }
+
+    fun finishBlushIdle() {
+        if (_state.value.motionPhase != PetMotionPhase.BLUSH_IDLE) return
+        if (restingBlush) {
+            restingBlush = false
+            restingExpressionId = "neutral"
+        }
+        enterRest()
     }
 
     fun clearReactionWhisper() {
@@ -346,11 +328,11 @@ class PetMotionController(
 
     fun applyReplyExpression(mood: String, blush: Boolean) {
         val expr = assetProvider.resolveExpressionId(mood, blush)
+        restingExpressionId = expr
+        restingBlush = blush || expr == "blush"
         _state.update { cur ->
-            cur.copy(
-                expressionId = expr,
-                blushActive = blush || expr == "blush"
-            )
+            if (cur.motionPhase == PetMotionPhase.PART_REACTION || cur.motionPhase == PetMotionPhase.BLUSH_IDLE) cur
+            else cur.copy(expressionId = restingExpressionId, blushActive = restingBlush)
         }
     }
 
@@ -371,7 +353,7 @@ class PetMotionController(
                 lastProcessedTurnId = turnId ?: it.lastProcessedTurnId
             )
         }
-        if (cur.motionPhase == PetMotionPhase.IDLE) {
+        if (cur.motionPhase == PetMotionPhase.IDLE || cur.motionPhase == PetMotionPhase.BLUSH_IDLE) {
             playNextQueuedAction()
         }
     }
@@ -382,34 +364,50 @@ class PetMotionController(
                 motionPhase = PetMotionPhase.IDLE,
                 activeActionId = null,
                 activeBodyPart = null,
+                expressionId = restingExpressionId,
+                blushActive = restingBlush,
                 offsetX = defaultRestX,
                 offsetY = defaultRestY,
                 velocityX = 0f,
                 velocityY = 0f,
-                rotationDeg = 0f,
-                squashX = 1f,
-                squashY = 1f,
                 hasCustomPosition = false,
                 reactionWhisper = null
             )
         }
     }
 
-    private fun returnToIdleOrPlayQueued() {
-        val queued = _state.value.pendingReplyActions
-        if (queued.isNotEmpty()) {
+    private fun returnToIdleOrPlayQueued(outfit: StageOutfit, blush: Boolean) {
+        if (_state.value.pendingReplyActions.isNotEmpty()) {
             playNextQueuedAction()
-        } else {
+            return
+        }
+        if (blush && assetProvider.hasExternalManifest()) {
+            val idleAction = assetProvider.chooseBlushIdle(outfit)
             _state.update { cur ->
                 cur.copy(
-                    motionPhase = PetMotionPhase.IDLE,
-                    activeActionId = null,
+                    motionPhase = PetMotionPhase.BLUSH_IDLE,
+                    activeActionId = idleAction,
+                    actionRunId = cur.actionRunId + 1,
                     activeBodyPart = null,
-                    rotationDeg = 0f,
-                    squashX = 1f,
-                    squashY = 1f
+                    expressionId = "blush",
+                    blushActive = true,
+                    blushIdleMs = Random.nextLong(4000L, 8001L)
                 )
             }
+        } else {
+            enterRest()
+        }
+    }
+
+    private fun enterRest() {
+        _state.update {
+            it.copy(
+                motionPhase = PetMotionPhase.IDLE,
+                activeActionId = null,
+                activeBodyPart = null,
+                expressionId = restingExpressionId,
+                blushActive = restingBlush
+            )
         }
     }
 
@@ -419,10 +417,7 @@ class PetMotionController(
             _state.update {
                 it.copy(
                     motionPhase = PetMotionPhase.IDLE,
-                    activeActionId = null,
-                    rotationDeg = 0f,
-                    squashX = 1f,
-                    squashY = 1f
+                    activeActionId = null
                 )
             }
             return
@@ -433,11 +428,9 @@ class PetMotionController(
             cur.copy(
                 motionPhase = PetMotionPhase.REPLY_ACTION,
                 activeActionId = nextAction,
+                actionRunId = cur.actionRunId + 1,
                 activeBodyPart = null,
-                pendingReplyActions = remaining,
-                rotationDeg = 3.5f,
-                squashX = 1.03f,
-                squashY = 0.97f
+                pendingReplyActions = remaining
             )
         }
     }
@@ -448,12 +441,5 @@ class PetMotionController(
         const val ACTION_LANDING = "landing"
         const val ACTION_IDLE_BLINK = "idle_blink"
 
-        const val THROW_VELOCITY_THRESHOLD = 550f
-        const val MAX_THROW_SPEED = 2600f
-        const val GRAVITY_PX_PER_SEC2 = 2400f
-        const val AIR_DRAG = 0.992f
-        const val WALL_RESTITUTION = 0.56f
-        const val FLOOR_RESTITUTION = 0.32f
-        const val BOUNCE_STOP_VELOCITY = 240f
     }
 }

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ConnectionConfig
+import com.example.data.model.StageScene
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -24,6 +25,8 @@ class SettingsRepository(private val context: Context) {
         val USE_DEMO_MODE = booleanPreferencesKey("use_demo_mode")
         val AUTO_PLAY_VOICE = booleanPreferencesKey("auto_play_voice")
         val PET_SCALE = floatPreferencesKey("pet_scale")
+        val DRAG_INTERACTION_ENABLED = booleanPreferencesKey("drag_interaction_enabled")
+        val STAGE_SCENE = stringPreferencesKey("stage_scene")
     }
 
     val configFlow: Flow<ConnectionConfig> = context.kikimoraDataStore.data.map { prefs ->
@@ -32,12 +35,16 @@ class SettingsRepository(private val context: Context) {
         val useDemo = prefs[Keys.USE_DEMO_MODE] ?: url.isBlank()
         val autoPlay = prefs[Keys.AUTO_PLAY_VOICE] ?: true
         val petScale = (prefs[Keys.PET_SCALE] ?: 1.0f).coerceIn(0.65f, 1.35f)
+        val dragEnabled = prefs[Keys.DRAG_INTERACTION_ENABLED] ?: false
+        val stageSceneId = prefs[Keys.STAGE_SCENE] ?: StageScene.BEDROOM.id
         ConnectionConfig(
             serverUrl = url,
             token = token,
             useDemoMode = useDemo,
             autoPlayVoice = autoPlay,
-            petScale = petScale
+            petScale = petScale,
+            dragInteractionEnabled = dragEnabled,
+            stageSceneId = stageSceneId
         )
     }
 
@@ -64,6 +71,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun setPetScale(scale: Float) {
         context.kikimoraDataStore.edit { prefs ->
             prefs[Keys.PET_SCALE] = scale.coerceIn(0.65f, 1.35f)
+        }
+    }
+
+    suspend fun setDragInteractionEnabled(enabled: Boolean) {
+        context.kikimoraDataStore.edit { prefs ->
+            prefs[Keys.DRAG_INTERACTION_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setStageSceneId(id: String) {
+        context.kikimoraDataStore.edit { prefs ->
+            prefs[Keys.STAGE_SCENE] = id
         }
     }
 }

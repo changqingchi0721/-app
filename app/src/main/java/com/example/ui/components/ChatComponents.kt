@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -20,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -40,6 +42,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -68,17 +72,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -91,16 +104,18 @@ import com.example.data.model.ConnectionStatus
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.SegmentKind
 import com.example.data.model.StageOutfit
+import com.example.data.model.StageScene
 import com.example.pet.PetAssetProvider
+import com.example.pet.PetMotionController
 import com.example.ui.theme.KikimoraColors
 import com.example.util.PreparedImageAttachment
 
 @Composable
 fun KikimoraTopBar(
-    outfit: StageOutfit,
-    headerAvatarUrl: String?,
     connectionStatus: ConnectionStatus,
     statusState: KikimoraStatusState,
+    stageScene: StageScene,
+    onOpenScenePicker: () -> Unit,
     autoPlayVoice: Boolean,
     isStageExpanded: Boolean,
     showDrawerButton: Boolean,
@@ -137,7 +152,7 @@ fun KikimoraTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
@@ -149,14 +164,6 @@ fun KikimoraTopBar(
                         .testTag("header_stage_toggle"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    KikimoraAvatar(
-                        outfit = outfit,
-                        remoteAvatarUrl = headerAvatarUrl,
-                        mood = statusState.mood,
-                        size = 44.dp,
-                        cornerRadius = 14.dp
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -200,16 +207,32 @@ fun KikimoraTopBar(
                         Surface(
                             shape = RoundedCornerShape(99.dp),
                             color = colors.postcardSurface,
-                            border = BorderStroke(1.dp, colors.cardBorder)
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .clickable(onClick = onOpenScenePicker)
+                                .testTag("header_scene_picker_button")
                         ) {
-                            Text(
-                                text = "${statusState.scene} · ${statusState.activity}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.narrationText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(start = 9.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${stageScene.label} · ${statusState.activity}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.narrationText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换场景",
+                                    tint = colors.narrationText.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -219,7 +242,7 @@ fun KikimoraTopBar(
                 IconButton(
                     onClick = onToggleAutoPlay,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .testTag("toggle_autoplay_button")
                 ) {
                     Icon(
@@ -237,7 +260,7 @@ fun KikimoraTopBar(
                     IconButton(
                         onClick = onOpenDrawer,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("open_drawer_button")
                     ) {
                         Icon(
@@ -253,7 +276,7 @@ fun KikimoraTopBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onToggleStage)
-                    .padding(vertical = 3.dp)
+                    .padding(vertical = 1.dp)
                     .testTag("stage_pull_handle"),
                 contentAlignment = Alignment.Center
             ) {
@@ -264,7 +287,7 @@ fun KikimoraTopBar(
                     Box(
                         modifier = Modifier
                             .width(26.dp)
-                            .height(2.5.dp)
+                            .height(2.dp)
                             .clip(CircleShape)
                             .background(colors.cardBorder)
                     )
@@ -276,12 +299,12 @@ fun KikimoraTopBar(
                         },
                         contentDescription = stringResource(R.string.cd_toggle_stage),
                         tint = colors.narrationText.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                     Box(
                         modifier = Modifier
                             .width(26.dp)
-                            .height(2.5.dp)
+                            .height(2.dp)
                             .clip(CircleShape)
                             .background(colors.cardBorder)
                     )
@@ -298,12 +321,18 @@ fun CollapsibleStageShowcase(
     visible: Boolean,
     outfit: StageOutfit,
     assetProvider: PetAssetProvider,
-    expressionId: String,
-    blushActive: Boolean,
+    controller: PetMotionController,
+    petScale: Float,
+    stageHeightDp: Dp,
+    isFullFocus: Boolean,
     mode: AppMode,
     statusState: KikimoraStatusState,
+    scene: StageScene,
     onToggleOutfitPreview: () -> Unit,
-    onCollapse: () -> Unit
+    onToggleFullFocus: () -> Unit,
+    onCollapse: () -> Unit,
+    replyBubble: (@Composable () -> Unit)? = null,
+    bubbleVisible: Boolean = replyBubble != null
 ) {
     val colors = KikimoraColors.current
     AnimatedVisibility(
@@ -312,32 +341,98 @@ fun CollapsibleStageShowcase(
         exit = shrinkVertically(animationSpec = spring(stiffness = 420f)) + fadeOut(tween(180))
     ) {
         Surface(
-            color = colors.postcardSurface,
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, colors.cardBorder),
+            color = Color.Transparent,
+            shape = if (isFullFocus) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp),
+            border = if (isFullFocus) null else BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .then(
+                    if (isFullFocus) {
+                        Modifier
+                    } else {
+                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    }
+                )
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(256.dp)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .height(stageHeightDp)
+                    // The stage layer is intentionally larger than the card: clipping it here is
+                    // what turns the same composition into a near shot in the chat card.
+                    .clip(if (isFullFocus) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp))
             ) {
-                KikimoraStage(
-                    outfit = outfit,
+                StageViewport(
+                    scene = scene,
+                    controller = controller,
                     assetProvider = assetProvider,
-                    expressionId = expressionId,
-                    blushActive = blushActive,
+                    outfit = outfit,
+                    petScale = petScale,
+                    anchorTop = !isFullFocus,
+                    modifier = Modifier.matchParentSize()
+                )
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 6.dp)
-                )
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                val isCompactStage = maxHeight < 480.dp
+                val controlsHeight = minOf(36.dp, maxHeight * 0.14f)
+                val bubbleHeight = minOf(118.dp, maxHeight * 0.24f)
+                val bubbleMaxWidth = minOf(320.dp, (maxWidth - 24.dp).coerceAtLeast(200.dp))
+                if (isFullFocus && isCompactStage) {
+                    // Keyboard-up compact viewport: the reply bubble gets its own lane above the
+                    // sprite so the head, ears and face are never covered. The lane keeps a fixed
+                    // height (a long segment scrolls inside the bubble) and animates in and out,
+                    // so the sprite slides instead of jumping when a reply arrives. The bubble is
+                    // always measured with a bounded height because it contains a scrollable body.
+                    val laneHeight = (maxHeight * 0.36f).coerceIn(88.dp, 150.dp)
+                    val animatedLaneHeight by animateDpAsState(
+                        targetValue = if (bubbleVisible) laneHeight else 0.dp,
+                        animationSpec = spring(stiffness = 420f),
+                        label = "compact_bubble_lane"
+                    )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.height(controlsHeight))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedLaneHeight)
+                                .padding(bottom = 4.dp)
+                                .clipToBounds(),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Box(modifier = Modifier.widthIn(max = bubbleMaxWidth)) {
+                                replyBubble?.invoke()
+                            }
+                        }
+                        Spacer(modifier = Modifier.fillMaxWidth().weight(1f))
+                    }
+                } else {
+                    // Reserve a lane above the sprite even between replies, so it never moves
+                    // when the bubble appears and no part of its click/animation area is covered.
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (isFullFocus) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(controlsHeight + bubbleHeight)
+                                    .padding(top = controlsHeight, bottom = 6.dp)
+                                    .clipToBounds(),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                Box(modifier = Modifier.widthIn(max = bubbleMaxWidth)) {
+                                    replyBubble?.invoke()
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.fillMaxWidth().weight(1f))
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(99.dp),
-                    color = colors.paperBackground.copy(alpha = 0.92f),
+                    color = colors.paperBackground.copy(alpha = 0.90f),
                     border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier.align(Alignment.TopStart)
                 ) {
@@ -349,23 +444,44 @@ fun CollapsibleStageShowcase(
                     )
                 }
 
-                IconButton(
-                    onClick = onCollapse,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(40.dp)
-                        .testTag("collapse_top_stage_button")
+                Row(
+                    modifier = Modifier.align(Alignment.TopEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                        contentDescription = stringResource(R.string.cd_toggle_stage),
-                        tint = colors.narrationText
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = colors.creamSurface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable(onClick = onToggleFullFocus)
+                            .testTag("stage_full_focus_button")
+                    ) {
+                        Text(
+                            text = if (isFullFocus) "返回对话" else "全屏互动",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.warmBrownTitle,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onCollapse,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("collapse_top_stage_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = stringResource(R.string.cd_toggle_stage),
+                            tint = colors.narrationText
+                        )
+                    }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(99.dp),
-                    color = colors.userBubble.copy(alpha = 0.94f),
+                    color = colors.userBubble.copy(alpha = 0.92f),
                     border = BorderStroke(1.dp, colors.sakuraAccent.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -394,7 +510,7 @@ fun CollapsibleStageShowcase(
 
                 Surface(
                     shape = RoundedCornerShape(99.dp),
-                    color = colors.creamSurface.copy(alpha = 0.92f),
+                    color = colors.creamSurface.copy(alpha = 0.90f),
                     border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier.align(Alignment.BottomStart)
                 ) {
@@ -405,21 +521,23 @@ fun CollapsibleStageShowcase(
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
+                }
             }
         }
     }
 }
 
 /**
- * Empty-state welcome backdrop card. Leaves the upper center viewport clear for the
- * interactive draggable/tappable Kikimora sprite while keeping starter prompts & outfit toggle handy.
+ * Empty-state welcome backdrop card. Leaves the center viewport clear for the
+ * interactive Kikimora stage (large-stage hero by default, or compact top card when drag mode is enabled).
  */
 @Composable
 fun WelcomeStageBackdrop(
     outfit: StageOutfit,
     onQuickPromptClick: (String) -> Unit,
     onToggleOutfitPreview: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dragEnabled: Boolean = false
 ) {
     val colors = KikimoraColors.current
     val starterPrompts = listOf(
@@ -428,11 +546,12 @@ fun WelcomeStageBackdrop(
         "看看你现在的状态手账"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
+        val isCompactStage = maxHeight < 460.dp
         Surface(
             shape = RoundedCornerShape(99.dp),
             color = colors.postcardSurface.copy(alpha = 0.92f),
@@ -463,56 +582,109 @@ fun WelcomeStageBackdrop(
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = colors.postcardSurface.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, colors.cardBorder),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 42.dp)
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+        if (isCompactStage) {
+            // Keep the sprite unobstructed while the software keyboard shrinks the viewport.
+        } else if (dragEnabled) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = colors.postcardSurface.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, colors.cardBorder),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 42.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.welcome_quote),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.warmBrownTitle,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "试着按住拖动立绘、轻点留下爪印，或双击猫耳、头部与尾巴互动。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.narrationText,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    starterPrompts.forEachIndexed { idx, prompt ->
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = colors.creamSurface,
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .clickable { onQuickPromptClick(prompt) }
-                                .testTag("starter_prompt_$idx")
-                        ) {
-                            Text(
-                                text = prompt,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.inkText,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                    Text(
+                        text = stringResource(R.string.welcome_quote),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.warmBrownTitle,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "试着按住拖动立绘、轻点留下爪印，或双击猫耳、头部与尾巴互动。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.narrationText,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    ) {
+                        starterPrompts.forEachIndexed { idx, prompt ->
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = colors.creamSurface,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable { onQuickPromptClick(prompt) }
+                                    .testTag("starter_prompt_$idx")
+                            ) {
+                                Text(
+                                    text = prompt,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkText,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = colors.postcardSurface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 540.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "轻点留下爪印，双击猫耳、头部与尾巴互动 · 可在观察手账切换桌宠拖曳",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.narrationText,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    ) {
+                        starterPrompts.forEachIndexed { idx, prompt ->
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = colors.creamSurface.copy(alpha = 0.95f),
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable { onQuickPromptClick(prompt) }
+                                    .testTag("starter_prompt_$idx")
+                            ) {
+                                Text(
+                                    text = prompt,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkText,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -649,10 +821,12 @@ private fun KikimoraTurnBlock(
                                 .background(colors.narrationAccent)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(
+                        StreamingCursorText(
                             text = segment.text,
                             style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Normal),
                             color = colors.narrationText,
+                            showCursor = message.isStreaming && index == message.segments.lastIndex,
+                            cursorColor = colors.sakuraAccent,
                             modifier = Modifier.padding(vertical = 1.dp)
                         )
                     }
@@ -727,10 +901,12 @@ private fun KikimoraTurnBlock(
                                         Spacer(modifier = Modifier.height(5.dp))
                                     }
 
-                                    Text(
-                                        text = segment.text + if (message.isStreaming) "▍" else "",
+                                    StreamingCursorText(
+                                        text = segment.text,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.inkText
+                                        color = colors.inkText,
+                                        showCursor = message.isStreaming && index == message.segments.lastIndex,
+                                        cursorColor = colors.sakuraDeep
                                     )
                                 }
                             }
@@ -1019,8 +1195,18 @@ fun StationeryInputDock(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkText),
                             cursorBrush = SolidColor(colors.sakuraAccent),
                             maxLines = 5,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onPreviewKeyEvent { event ->
+                                    if (event.key != Key.Enter || event.isShiftPressed) {
+                                        false
+                                    } else {
+                                        if (event.type == KeyEventType.KeyUp && canSend) onSend()
+                                        true
+                                    }
+                                }
                                 .testTag("chat_message_input")
                         )
                     }

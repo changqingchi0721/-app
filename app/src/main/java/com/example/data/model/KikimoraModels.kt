@@ -3,8 +3,8 @@ package com.example.data.model
 import java.util.UUID
 
 enum class AppMode(val wireValue: String, val label: String, val subtitle: String) {
-    CHAT("chat", "日常女仆", "贴身陪伴 · 长期记忆"),
-    ENTERTAINMENT("entertainment", "轻松私服", "居家闲聊 · 短会话");
+    CHAT("chat", "聊天模式", "长记忆 · 原预设"),
+    ENTERTAINMENT("entertainment", "娱乐模式", "短会话 · 桌宠互动");
 
     companion object {
         fun fromWire(value: String?): AppMode {
@@ -137,7 +137,9 @@ data class ConnectionConfig(
     val token: String = "",
     val useDemoMode: Boolean = true,
     val autoPlayVoice: Boolean = true,
-    val petScale: Float = 1.0f
+    val petScale: Float = 1.0f,
+    val dragInteractionEnabled: Boolean = false,
+    val stageSceneId: String = StageScene.BEDROOM.id
 )
 
 enum class ConnectionStatus {
@@ -188,7 +190,8 @@ sealed interface SseEvent {
         val messageId: String?,
         val chunk: String,
         val kind: SegmentKind? = null,
-        val mood: String? = null
+        val mood: String? = null,
+        val replacesPreview: Boolean = false
     ) : SseEvent
 
     data class WakeupReply(
@@ -206,8 +209,7 @@ sealed interface SseEvent {
     ) : SseEvent
 
     data class PartialStateUpdate(
-        val fields: Map<String, Any?>,
-        val requiresBootstrapRefresh: Boolean = false
+        val fields: Map<String, Any?>
     ) : SseEvent
 
     data class UsageUpdate(val usage: UsageSummary) : SseEvent

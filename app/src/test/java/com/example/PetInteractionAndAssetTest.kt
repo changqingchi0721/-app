@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.audio.InteractionVoiceBank
+import com.example.audio.VoicePlayerManager
 import com.example.data.model.StageOutfit
 import com.example.pet.AssetManagerPetAssetProvider
 import com.example.pet.PetBodyPart
@@ -24,9 +26,21 @@ import org.robolectric.annotation.Config
 class PetInteractionAndAssetTest {
 
     @Test
+    fun `desktop interaction voice pool keeps the caption and skips the last phrase`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bank = InteractionVoiceBank(context)
+        val first = requireNotNull(bank.next("head_pat"))
+        val second = requireNotNull(bank.next("head_pat"))
+        assertTrue(first.audioUrl != second.audioUrl)
+        assertTrue(first.text.isNotBlank() && second.text.isNotBlank())
+        assertTrue(first.captionMs >= 1400L)
+        assertTrue(VoicePlayerManager.isPlayableAudioUrl(first.audioUrl))
+    }
+
+    @Test
     fun `asset provider boots cleanly without manifest json and preserves unified canvas`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val provider = AssetManagerPetAssetProvider(context)
+        val provider = AssetManagerPetAssetProvider(context, explicitManifest = null)
 
         assertFalse(provider.hasExternalManifest())
         val maidSprite = provider.resolveSprite(StageOutfit.MAID, "smile")
@@ -65,18 +79,26 @@ class PetInteractionAndAssetTest {
         controller.updateBounds(1000f, 1600f, 300f, 420f)
 
         // Ears priority zone
-        val earsHit = controller.onDoubleTap(localX = 300f * 0.48f, localY = 420f * 0.07f, outfit = StageOutfit.MAID)
+        val earsHit = controller.onDoubleTap(localX = 300f * 0.40f, localY = 420f * 0.07f, outfit = StageOutfit.MAID)
         assertEquals(PetBodyPart.EARS, earsHit?.part)
         assertEquals(PetMotionPhase.PART_REACTION, controller.state.value.motionPhase)
-        assertTrue(controller.state.value.blushActive)
+        controller.finishReactionOrAction(StageOutfit.MAID)
 
         // Head crown zone
         val headHit = controller.onDoubleTap(localX = 300f * 0.48f, localY = 420f * 0.145f, outfit = StageOutfit.CASUAL)
         assertEquals(PetBodyPart.HEAD, headHit?.part)
+        controller.finishReactionOrAction(StageOutfit.CASUAL)
 
         // Tail lower-right zone
         val tailHit = controller.onDoubleTap(localX = 300f * 0.76f, localY = 420f * 0.63f, outfit = StageOutfit.MAID)
         assertEquals(PetBodyPart.TAIL, tailHit?.part)
+        controller.finishReactionOrAction(StageOutfit.MAID)
+        val blush = controller.state.value
+        assertEquals(PetMotionPhase.BLUSH_IDLE, blush.motionPhase)
+        assertTrue(blush.activeActionId in setOf("idle_blush", "idle_blush_2", "idle_blush_3"))
+        assertTrue(blush.blushIdleMs in 4000L..8000L)
+        controller.finishBlushIdle()
+        assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
     }
 
     @Test
@@ -92,7 +114,7 @@ class PetInteractionAndAssetTest {
         controller.onGrabStart()
         assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
 
-        controller.onDragDelta(-200f, -500f)
+        controller.onDragTo(defaultX - 200f, defaultY - 500f)
         assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
         assertTrue(controller.state.value.offsetX in 0f..700f)
         assertTrue(controller.state.value.offsetY in 0f..1100f)
@@ -109,12 +131,12 @@ class PetInteractionAndAssetTest {
 
         // 3. Catch mid-air!
         controller.onGrabStart()
-        assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
+        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
         assertEquals(0f, controller.state.value.velocityX, 0.001f)
         assertEquals(0f, controller.state.value.velocityY, 0.001f)
 
         // 4. Queue backend reply actions while dragging -> must NOT interrupt drag
-        controller.onDragDelta(10f, -10f)
+        controller.onDragTo(100f, 250f)
         controller.enqueueReplyActions("turn-42", listOf("wave", "bow"))
         assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
         assertEquals(listOf("wave", "bow"), controller.state.value.pendingReplyActions)

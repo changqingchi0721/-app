@@ -21,6 +21,7 @@ data class VoicePlaybackState(
     val isPlaying: Boolean = false,
     val isPreparing: Boolean = false,
     val progress: Float = 0f,
+    val durationMs: Long = 0L,
     val durationLabel: String = "",
     val failedMessageId: String? = null,
     val errorMessage: String? = null
@@ -88,7 +89,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                val headers = if (authToken.isNotBlank()) {
+                val headers = if (authToken.isNotBlank() && !LocalPetAudio.isLocalAudio(audioUrl)) {
                     mapOf("Authorization" to "Bearer $authToken")
                 } else {
                     emptyMap()
@@ -102,6 +103,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                         isPlaying = true,
                         isPreparing = false,
                         progress = 0f,
+                        durationMs = totalMs.toLong(),
                         durationLabel = formatSeconds(totalMs)
                     )
                     startRealProgressTicker(messageId, mp)
@@ -167,6 +169,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                     isPlaying = true,
                     isPreparing = false,
                     progress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                    durationMs = dur.toLong(),
                     durationLabel = formatSeconds((dur - pos).coerceAtLeast(0))
                 )
                 delay(80L)
@@ -179,7 +182,8 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
             val trimmed = url?.trim().orEmpty()
             if (trimmed.isBlank()) return false
             if (trimmed.startsWith("demo://", ignoreCase = true)) return false
-            return trimmed.startsWith("http://", ignoreCase = true) ||
+            return LocalPetAudio.isLocalAudio(trimmed) ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("content://", ignoreCase = true) ||
                 trimmed.startsWith("file://", ignoreCase = true)
