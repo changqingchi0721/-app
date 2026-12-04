@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -54,6 +53,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -84,13 +84,14 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.audio.VoicePlaybackState
+import com.example.audio.VoicePlayerManager
 import com.example.data.model.AppMode
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionStatus
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.SegmentKind
-import com.example.data.model.StageMediaSource
 import com.example.data.model.StageOutfit
+import com.example.pet.PetAssetProvider
 import com.example.ui.theme.KikimoraColors
 import com.example.util.PreparedImageAttachment
 
@@ -139,7 +140,6 @@ fun KikimoraTopBar(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Tapping avatar or title toggles the collapsible full-body sprite showcase
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -249,7 +249,6 @@ fun KikimoraTopBar(
                 }
             }
 
-            // Subtle interactive pull-down handle to expand/collapse the top sprite stage
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -297,7 +296,10 @@ fun KikimoraTopBar(
 @Composable
 fun CollapsibleStageShowcase(
     visible: Boolean,
-    mediaSource: StageMediaSource,
+    outfit: StageOutfit,
+    assetProvider: PetAssetProvider,
+    expressionId: String,
+    blushActive: Boolean,
     mode: AppMode,
     statusState: KikimoraStatusState,
     onToggleOutfitPreview: () -> Unit,
@@ -320,19 +322,19 @@ fun CollapsibleStageShowcase(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(268.dp)
+                    .height(256.dp)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 KikimoraStage(
-                    mediaSource = mediaSource,
+                    outfit = outfit,
+                    assetProvider = assetProvider,
+                    expressionId = expressionId,
+                    blushActive = blushActive,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 6.dp),
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.BottomCenter
+                        .padding(top = 6.dp)
                 )
 
-                // Top-left outfit & mood caption pill
                 Surface(
                     shape = RoundedCornerShape(99.dp),
                     color = colors.paperBackground.copy(alpha = 0.92f),
@@ -340,14 +342,13 @@ fun CollapsibleStageShowcase(
                     modifier = Modifier.align(Alignment.TopStart)
                 ) {
                     Text(
-                        text = "${mediaSource.outfit.shortBadge} · ${statusState.mood}",
+                        text = "${outfit.shortBadge} · ${statusState.mood}",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.warmBrownTitle,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
 
-                // Top-right collapse button
                 IconButton(
                     onClick = onCollapse,
                     modifier = Modifier
@@ -362,7 +363,6 @@ fun CollapsibleStageShowcase(
                     )
                 }
 
-                // Bottom-right quick outfit cross-fade preview badge
                 Surface(
                     shape = RoundedCornerShape(99.dp),
                     color = colors.userBubble.copy(alpha = 0.94f),
@@ -385,14 +385,13 @@ fun CollapsibleStageShowcase(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (mediaSource.outfit == StageOutfit.MAID) "预览私服" else "预览女仆装",
+                            text = if (outfit == StageOutfit.MAID) "预览私服" else "预览女仆装",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkText
                         )
                     }
                 }
 
-                // Bottom-left mode tag
                 Surface(
                     shape = RoundedCornerShape(99.dp),
                     color = colors.creamSurface.copy(alpha = 0.92f),
@@ -411,9 +410,13 @@ fun CollapsibleStageShowcase(
     }
 }
 
+/**
+ * Empty-state welcome backdrop card. Leaves the upper center viewport clear for the
+ * interactive draggable/tappable Kikimora sprite while keeping starter prompts & outfit toggle handy.
+ */
 @Composable
 fun WelcomeStageBackdrop(
-    mediaSource: StageMediaSource,
+    outfit: StageOutfit,
     onQuickPromptClick: (String) -> Unit,
     onToggleOutfitPreview: () -> Unit,
     modifier: Modifier = Modifier
@@ -425,72 +428,53 @@ fun WelcomeStageBackdrop(
         "看看你现在的状态手账"
     )
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
-        Box(
+        Surface(
+            shape = RoundedCornerShape(99.dp),
+            color = colors.postcardSurface.copy(alpha = 0.92f),
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.BottomCenter
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .clickable(onClick = onToggleOutfitPreview)
+                .testTag("welcome_outfit_preview_button")
         ) {
-            KikimoraStage(
-                mediaSource = mediaSource,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight()
-                    .padding(top = 4.dp),
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomCenter
-            )
-
-            Surface(
-                shape = RoundedCornerShape(99.dp),
-                color = colors.postcardSurface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, colors.cardBorder),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 6.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .clickable(onClick = onToggleOutfitPreview)
-                    .testTag("welcome_outfit_preview_button")
+            Row(
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Checkroom,
-                        contentDescription = stringResource(R.string.cd_preview_outfit),
-                        tint = colors.warmBrownTitle,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = mediaSource.outfit.shortBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.warmBrownTitle
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Checkroom,
+                    contentDescription = stringResource(R.string.cd_preview_outfit),
+                    tint = colors.warmBrownTitle,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = outfit.shortBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.warmBrownTitle
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = colors.postcardSurface,
+            color = colors.postcardSurface.copy(alpha = 0.94f),
             border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 42.dp)
                 .fillMaxWidth()
                 .widthIn(max = 520.dp)
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -499,14 +483,14 @@ fun WelcomeStageBackdrop(
                     color = colors.warmBrownTitle,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = stringResource(R.string.welcome_subtitle),
+                    text = "试着按住拖动立绘、轻点留下爪印，或双击猫耳、头部与尾巴互动。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.narrationText,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -639,6 +623,7 @@ private fun KikimoraTurnBlock(
 ) {
     val colors = KikimoraColors.current
     val lastSpeechIndex = message.segments.indexOfLast { it.kind == SegmentKind.SPEECH }
+    val hasPlayableAudio = VoicePlayerManager.isPlayableAudioUrl(message.audioUrl)
 
     Column(
         modifier = Modifier
@@ -649,7 +634,6 @@ private fun KikimoraTurnBlock(
         message.segments.forEachIndexed { index, segment ->
             when (segment.kind) {
                 SegmentKind.NARRATION -> {
-                    // Light-novel narration: no heavy bubble, warm gray + 2dp beige left rule
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -676,7 +660,7 @@ private fun KikimoraTurnBlock(
 
                 SegmentKind.SPEECH -> {
                     val isFirstSpeech = index == message.segments.indexOfFirst { it.kind == SegmentKind.SPEECH }
-                    val attachAudioHere = index == lastSpeechIndex && !message.audioUrl.isNullOrBlank()
+                    val attachAudioHere = index == lastSpeechIndex && hasPlayableAudio
 
                     Surface(
                         shape = RoundedCornerShape(
@@ -687,19 +671,18 @@ private fun KikimoraTurnBlock(
                         ),
                         color = colors.postcardSurface,
                         border = BorderStroke(1.dp, colors.cardBorder),
-                        modifier = Modifier.fillMaxWidth(0.95f)
+                        modifier = Modifier.fillMaxWidth(0.94f)
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.Top
-                            ) {
+                            Row(verticalAlignment = Alignment.Top) {
                                 if (isFirstSpeech) {
                                     KikimoraAvatar(
                                         outfit = outfit,
                                         remoteAvatarUrl = avatarUrl,
                                         mood = message.mood,
+                                        blush = message.blush,
                                         size = 44.dp,
                                         cornerRadius = 13.dp,
                                         showMoodBadge = true
@@ -723,7 +706,7 @@ private fun KikimoraTurnBlock(
                                                     color = colors.userBubble
                                                 ) {
                                                     Text(
-                                                        text = "轻声呼唤",
+                                                        text = "后台回报",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = colors.sakuraDeep,
                                                         modifier = Modifier.padding(
@@ -757,13 +740,17 @@ private fun KikimoraTurnBlock(
                                 val isThisActive = playbackState.activeMessageId == message.id
                                 val isPlaying = isThisActive && playbackState.isPlaying
                                 val isPreparing = isThisActive && playbackState.isPreparing
+                                val isFailed = playbackState.failedMessageId == message.id
                                 val progress = if (isThisActive) playbackState.progress else 0f
 
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = colors.creamSurface,
-                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                    color = if (isFailed) colors.gentleErrorBg else colors.creamSurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isFailed) colors.gentleError.copy(alpha = 0.4f) else colors.cardBorder
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
@@ -781,18 +768,27 @@ private fun KikimoraTurnBlock(
                                                 .size(28.dp)
                                                 .clip(CircleShape)
                                                 .background(
-                                                    if (isPlaying) colors.sakuraAccent else colors.userBubble
+                                                    when {
+                                                        isFailed -> colors.gentleError.copy(alpha = 0.16f)
+                                                        isPlaying -> colors.sakuraAccent
+                                                        else -> colors.userBubble
+                                                    }
                                                 ),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (isPreparing) {
-                                                CircularProgressIndicator(
+                                            when {
+                                                isPreparing -> CircularProgressIndicator(
                                                     strokeWidth = 2.dp,
                                                     color = colors.sakuraDeep,
                                                     modifier = Modifier.size(14.dp)
                                                 )
-                                            } else {
-                                                Icon(
+                                                isFailed -> Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = "重试播放语音",
+                                                    tint = colors.gentleError,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                else -> Icon(
                                                     imageVector = if (isPlaying) {
                                                         Icons.Rounded.Pause
                                                     } else {
@@ -805,26 +801,37 @@ private fun KikimoraTurnBlock(
                                             }
                                         }
                                         Spacer(modifier = Modifier.width(10.dp))
-                                        LinearProgressIndicator(
-                                            progress = { if (isThisActive) progress else 0f },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(4.dp)
-                                                .clip(CircleShape),
-                                            color = colors.sakuraAccent,
-                                            trackColor = colors.userBubble,
-                                            strokeCap = StrokeCap.Round
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Text(
-                                            text = if (isThisActive && playbackState.durationLabel.isNotBlank()) {
-                                                playbackState.durationLabel
-                                            } else {
-                                                "语音"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.narrationText
-                                        )
+                                        if (isFailed) {
+                                            Text(
+                                                text = playbackState.errorMessage ?: "播放失败 · 点按重试",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.gentleError,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(
+                                                progress = { if (isThisActive) progress else 0f },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(4.dp)
+                                                    .clip(CircleShape),
+                                                color = colors.sakuraAccent,
+                                                trackColor = colors.userBubble,
+                                                strokeCap = StrokeCap.Round
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = if (isThisActive && playbackState.durationLabel.isNotBlank()) {
+                                                    playbackState.durationLabel
+                                                } else {
+                                                    "点按播放"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.narrationText
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -843,7 +850,9 @@ fun ToolStatusPill(text: String) {
         shape = RoundedCornerShape(99.dp),
         color = colors.postcardSurface,
         border = BorderStroke(1.dp, colors.cardBorder),
-        modifier = Modifier.padding(vertical = 4.dp)
+        modifier = Modifier
+            .padding(vertical = 4.dp)
+            .testTag("tool_status_pill")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
@@ -894,7 +903,6 @@ fun StationeryInputDock(
         Column {
             HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
 
-            // Attached image thumbnail preview strip
             AnimatedVisibility(visible = pendingImage != null || isCompressingImage) {
                 Row(
                     modifier = Modifier
@@ -948,7 +956,7 @@ fun StationeryInputDock(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "已准备照片",
+                                text = "已准备照片（可不填文字直接发送）",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.inkText
                             )

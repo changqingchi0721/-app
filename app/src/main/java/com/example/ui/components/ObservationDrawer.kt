@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Checkroom
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
@@ -39,6 +40,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -53,7 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,18 +65,26 @@ import com.example.data.model.AppMode
 import com.example.data.model.ConnectionStatus
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.PiModelConfig
-import com.example.data.model.StageMediaSource
+import com.example.data.model.PiModelPreset
 import com.example.data.model.StageOutfit
 import com.example.data.model.UsageSummary
+import com.example.pet.PetAssetProvider
 import com.example.ui.theme.KikimoraColors
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun ObservationNotebookDrawer(
-    mediaSource: StageMediaSource,
+    outfit: StageOutfit,
+    assetProvider: PetAssetProvider,
+    expressionId: String,
+    blushActive: Boolean,
     statusState: KikimoraStatusState,
     mode: AppMode,
     draftEnabled: Boolean,
+    autoPlayVoice: Boolean,
+    ttsAvailable: Boolean,
+    petScale: Float,
     piModel: PiModelConfig,
     usage: UsageSummary,
     connectionStatus: ConnectionStatus,
@@ -83,7 +93,10 @@ fun ObservationNotebookDrawer(
     onToggleOutfitPreview: () -> Unit,
     onSwitchMode: (AppMode) -> Unit,
     onSetDraftEnabled: (Boolean) -> Unit,
-    onSelectPiModel: (String) -> Unit,
+    onSetAutoPlayVoice: (Boolean) -> Unit,
+    onSetPetScale: (Float) -> Unit,
+    onResetPetPosition: () -> Unit,
+    onSelectPiModel: (PiModelPreset) -> Unit,
     onClearEntertainmentSession: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -103,7 +116,6 @@ fun ObservationNotebookDrawer(
         modifier = modifier.fillMaxHeight()
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Left hairline border separating drawer from chat area
             Box(
                 modifier = Modifier
                     .width(1.dp)
@@ -118,7 +130,6 @@ fun ObservationNotebookDrawer(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                // Notebook Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -133,9 +144,9 @@ fun ObservationNotebookDrawer(
                         )
                         Text(
                             text = if (connectionStatus == ConnectionStatus.DEMO) {
-                                "本地演示手账 · 实时同步"
+                                "本地演示手账 · 占位桌宠素材"
                             } else {
-                                "贴身状态记录"
+                                "V3 状态同步 · ${if (assetProvider.hasExternalManifest()) "外部素材包" else "内置占位立绘"}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.narrationText
@@ -173,7 +184,7 @@ fun ObservationNotebookDrawer(
                         border = BorderStroke(1.dp, colors.cardBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(264.dp)
+                            .height(258.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -181,12 +192,13 @@ fun ObservationNotebookDrawer(
                                 .padding(10.dp)
                         ) {
                             KikimoraStage(
-                                mediaSource = mediaSource,
+                                outfit = outfit,
+                                assetProvider = assetProvider,
+                                expressionId = expressionId,
+                                blushActive = blushActive,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(top = 4.dp),
-                                contentScale = ContentScale.Fit,
-                                alignment = Alignment.BottomCenter
+                                    .padding(top = 4.dp)
                             )
 
                             Surface(
@@ -196,7 +208,7 @@ fun ObservationNotebookDrawer(
                                 modifier = Modifier.align(Alignment.TopStart)
                             ) {
                                 Text(
-                                    text = mediaSource.outfit.label,
+                                    text = outfit.label,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.warmBrownTitle,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -225,7 +237,7 @@ fun ObservationNotebookDrawer(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = if (mediaSource.outfit == StageOutfit.MAID) "换看私服" else "换看女仆",
+                                        text = if (outfit == StageOutfit.MAID) "换看私服" else "换看女仆",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkText
                                     )
@@ -234,7 +246,7 @@ fun ObservationNotebookDrawer(
                         }
                     }
 
-                    // 2. 9-Item Status Grid (8 2-col cards + full-width Affection card)
+                    // 2. 9-Item Status Grid
                     NotebookSectionHeader(title = stringResource(R.string.drawer_section_state))
 
                     val entries = statusState.gridEntries()
@@ -257,7 +269,6 @@ fun ObservationNotebookDrawer(
                             }
                         }
 
-                        // 9th Item: Affection Progress Card
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = colors.postcardSurface,
@@ -307,7 +318,7 @@ fun ObservationNotebookDrawer(
                         }
                     }
 
-                    // 3. Companion Controls (/api/mobile/control)
+                    // 3. Unified Controls Hub (Mode, Draft, Pi Model, Pet Scale/Reset, Auto-play Voice)
                     NotebookSectionHeader(title = stringResource(R.string.drawer_section_controls))
 
                     Surface(
@@ -412,7 +423,101 @@ fun ObservationNotebookDrawer(
 
                             HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
 
-                            // Pi Model preset dropdown
+                            // Auto-play Voice switch unified in Observation Notebook
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "语音自动播报",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkText
+                                    )
+                                    Text(
+                                        text = when {
+                                            connectionStatus == ConnectionStatus.DEMO ->
+                                                "演示模式无合成音频，连上 V3 后自动播报"
+                                            ttsAvailable -> "电脑 TTS 就绪 · 每段回复自动播放一次"
+                                            else -> "收到真实 audio_url 时生效，关闭仍可手动点播"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.narrationText
+                                    )
+                                }
+                                Switch(
+                                    checked = autoPlayVoice,
+                                    onCheckedChange = onSetAutoPlayVoice,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = colors.postcardSurface,
+                                        checkedTrackColor = colors.sakuraAccent,
+                                        uncheckedThumbColor = colors.postcardSurface,
+                                        uncheckedTrackColor = colors.cardBorder,
+                                        uncheckedBorderColor = colors.cardBorder
+                                    ),
+                                    modifier = Modifier.testTag("drawer_autoplay_switch")
+                                )
+                            }
+
+                            HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
+
+                            // Pet Size Slider & Reset Position
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "立绘大小",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkText
+                                    )
+                                    Text(
+                                        text = "${(petScale * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.warmBrownTitle
+                                    )
+                                }
+                                Slider(
+                                    value = petScale,
+                                    onValueChange = onSetPetScale,
+                                    valueRange = 0.65f..1.35f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = colors.sakuraAccent,
+                                        activeTrackColor = colors.sakuraAccent,
+                                        inactiveTrackColor = colors.userBubble
+                                    ),
+                                    modifier = Modifier.testTag("pet_scale_slider")
+                                )
+                                OutlinedButton(
+                                    onClick = onResetPetPosition,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("reset_pet_position_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.RestartAlt,
+                                        contentDescription = null,
+                                        tint = colors.warmBrownTitle,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "立绘位置复位",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.warmBrownTitle
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
+
+                            // Pi Model preset dropdown (label + provider/model/thinking)
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = "Pi 模型预设",
@@ -433,18 +538,31 @@ fun ObservationNotebookDrawer(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                                .padding(horizontal = 12.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Text(
-                                                text = piModel.current,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = colors.inkText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = piModel.displayLabel,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = colors.inkText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        append("${piModel.currentProvider} / ${piModel.currentModel}")
+                                                        if (!piModel.currentThinking.isNullOrBlank()) {
+                                                            append(" · thinking:${piModel.currentThinking}")
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.narrationText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             Icon(
                                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                                 contentDescription = "选择 Pi 模型预设",
@@ -459,17 +577,27 @@ fun ObservationNotebookDrawer(
                                         containerColor = colors.postcardSurface
                                     ) {
                                         piModel.presets.forEach { preset ->
+                                            val isSelected = preset.provider == piModel.currentProvider &&
+                                                preset.model == piModel.currentModel
                                             DropdownMenuItem(
                                                 text = {
-                                                    Text(
-                                                        text = preset,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = if (preset == piModel.current) {
-                                                            colors.warmBrownTitle
-                                                        } else {
-                                                            colors.inkText
-                                                        }
-                                                    )
+                                                    Column {
+                                                        Text(
+                                                            text = preset.label,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = if (isSelected) colors.warmBrownTitle else colors.inkText
+                                                        )
+                                                        Text(
+                                                            text = buildString {
+                                                                append("${preset.provider} / ${preset.model}")
+                                                                if (!preset.thinking.isNullOrBlank()) {
+                                                                    append(" · ${preset.thinking}")
+                                                                }
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.narrationText
+                                                        )
+                                                    }
                                                 },
                                                 onClick = {
                                                     modelDropdownExpanded = false
@@ -481,7 +609,6 @@ fun ObservationNotebookDrawer(
                                 }
                             }
 
-                            // Entertainment-only Clear Short Session button
                             if (mode == AppMode.ENTERTAINMENT) {
                                 HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
                                 OutlinedButton(
@@ -590,7 +717,7 @@ fun ObservationNotebookDrawer(
             },
             text = {
                 Text(
-                    text = "这会重置当前 entertainment 模式的短会话历史，不会影响日常女仆模式的长期记忆。",
+                    text = "这会发送 reset 指令重置当前 entertainment 模式的短会话历史，不会影响日常女仆模式的长期记忆。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkText
                 )

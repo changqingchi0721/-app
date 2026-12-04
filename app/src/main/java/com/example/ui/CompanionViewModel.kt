@@ -5,25 +5,31 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.VoicePlaybackState
+import com.example.audio.VoicePlayer
 import com.example.audio.VoicePlayerManager
 import com.example.data.BackendApiClient
+import com.example.data.CompanionBackendClient
 import com.example.data.DemoStreamStep
 import com.example.data.LocalDemoEngine
 import com.example.data.PairingLinkParser
 import com.example.data.SettingsRepository
 import com.example.data.model.AppMode
+import com.example.data.model.BootstrapPayload
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionConfig
 import com.example.data.model.ConnectionStatus
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.MessageSegment
 import com.example.data.model.PiModelConfig
+import com.example.data.model.PiModelPreset
 import com.example.data.model.PingResult
 import com.example.data.model.SegmentKind
 import com.example.data.model.SseEvent
-import com.example.data.model.StageMediaSource
 import com.example.data.model.StageOutfit
 import com.example.data.model.UsageSummary
+import com.example.pet.AssetManagerPetAssetProvider
+import com.example.pet.PetAssetProvider
+import com.example.pet.PetMotionController
 import com.example.util.ImageCompressor
 import com.example.util.PreparedImageAttachment
 import kotlinx.coroutines.Job
@@ -45,6 +51,8 @@ data class CompanionUiState(
     val statusState: KikimoraStatusState = KikimoraStatusState(),
     val piModel: PiModelConfig = PiModelConfig(),
     val usage: UsageSummary = UsageSummary(),
+    val ttsAvailable: Boolean = false,
+    val avatars: Map<String, String> = emptyMap(),
     val messages: List<ChatMessage> = emptyList(),
     val streamingMessage: ChatMessage? = null,
     val toolStatusText: String? = null,
@@ -63,19 +71,30 @@ data class CompanionUiState(
     val activeOutfit: StageOutfit
         get() = manualOutfitOverride ?: statusState.inferOutfit(mode)
 
-    val stageMediaSource: StageMediaSource
-        get() = StageMediaSource.StaticSprite(activeOutfit)
-
     val isUsingRealBackend: Boolean
         get() = !config.useDemoMode && config.serverUrl.isNotBlank()
 }
 
-class CompanionViewModel(application: Application) : AndroidViewModel(application) {
+class CompanionViewModel(
+    application: Application,
+    private val apiClient: CompanionBackendClient,
+    private val voicePlayer: VoicePlayer,
+    val petAssetProvider: PetAssetProvider,
+    private val autoInitialize: Boolean = true
+) : AndroidViewModel(application) {
+
+    @Suppress("unused")
+    constructor(application: Application) : this(
+        application = application,
+        apiClient = BackendApiClient(),
+        voicePlayer = VoicePlayerManager(application.applicationContext),
+        petAssetProvider = AssetManagerPetAssetProvider(application.applicationContext),
+        autoInitialize = true
+    )
 
     private val settingsRepo = SettingsRepository(application.applicationContext)
-    private val apiClient = BackendApiClient()
     private val demoEngine = LocalDemoEngine()
-    private val voicePlayer = VoicePlayerManager(application.applicationContext)
+    val petMotionController = PetMotionController(petAssetProvider)
 
     private val _uiState = MutableStateFlow(CompanionUiState())
     val uiState: StateFlow<CompanionUiState> = _uiState.asStateFlow()
@@ -86,31 +105,35 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
+            petAssetProvider.preloadCommonAssets()
+        }
+        viewModelScope.launch {
             voicePlayer.state.collectLatest { playback ->
                 _uiState.update { it.copy(playbackState = playback) }
             }
         }
-        viewModelScope.launch {
-            val savedConfig = settingsRepo.configFlow.first()
-            _uiState.update { it.copy(config = savedConfig) }
-            if (savedConfig.useDemoMode || savedConfig.serverUrl.isBlank()) {
-                activateDemoMode()
-            } else {
-                connectBackend(savedConfig)
+        if (autoInitialize) {
+            viewModelScope.launch {
+                val savedConfig = settingsRepo.configFlow.first()
+                _uiState.update { it.copy(config = savedConfig) }
+                if (savedConfig.useDemoMode || savedConfig.serverUrl.isBlank()) {
+                    activateDemoMode()
+                } else {
+                    connectBackend(savedConfig)
+                }
             }
         }
     }
 
-    fun avatarUrlFor(mood: String): String? {
+    fun avatarUrlFor(mood: String, explicitUrl: String? = null): String? {
+        if (!explicitUrl.isNullOrBlank()) return explicitUrl
         val state = _uiState.value
         if (!state.isUsingRealBackend) return null
+        val mapped = state.avatars[mood.lowercase()] ?: state.avatars["neutral"]
+        if (!mapped.isNullOrBlank()) return mapped
         return apiClient.buildAvatarUrl(state.config.serverUrl, state.config.token, mood)
     }
 
-    /**
-     * Called when MainActivity receives ON_RESUME after lockscreen or backgrounding.
-     * Re-checks SSE connection and silently pulls `/api/mobile/bootstrap` to sync wakeup_reply.
-     */
     fun onAppResumed() {
         val current = _uiState.value
         if (!current.isUsingRealBackend) return
@@ -152,6 +175,19 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setPetScale(scale: Float) {
+        val clamped = scale.coerceIn(0.65f, 1.35f)
+        _uiState.update { it.copy(config = it.config.copy(petScale = clamped)) }
+        viewModelScope.launch {
+            settingsRepo.setPetScale(clamped)
+        }
+    }
+
+    fun resetPetPosition() {
+        petMotionController.resetPosition()
+        _uiState.update { it.copy(bannerNotice = "立绘已复位到默认展台位置") }
+    }
+
     fun openLightbox(imageSource: String) {
         _uiState.update { it.copy(lightboxImage = imageSource) }
     }
@@ -161,16 +197,19 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun toggleAutoPlayVoice() {
-        val next = !_uiState.value.config.autoPlayVoice
+        setAutoPlayVoice(!_uiState.value.config.autoPlayVoice)
+    }
+
+    fun setAutoPlayVoice(enabled: Boolean) {
         viewModelScope.launch {
-            settingsRepo.setAutoPlayVoice(next)
+            settingsRepo.setAutoPlayVoice(enabled)
             _uiState.update {
                 it.copy(
-                    config = it.config.copy(autoPlayVoice = next),
-                    bannerNotice = if (next) "已开启语音自动播放" else "已关闭语音自动播放"
+                    config = it.config.copy(autoPlayVoice = enabled),
+                    bannerNotice = if (enabled) "已开启语音自动播报" else "已关闭语音自动播报（仍可手动点播）"
                 )
             }
-            if (!next) voicePlayer.stop()
+            if (!enabled) voicePlayer.stop()
         }
     }
 
@@ -188,10 +227,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             ImageCompressor.compress(getApplication(), uri)
                 .onSuccess { prepared ->
                     _uiState.update {
-                        it.copy(
-                            pendingImage = prepared,
-                            isCompressingImage = false
-                        )
+                        it.copy(pendingImage = prepared, isCompressingImage = false)
                     }
                 }
                 .onFailure { err ->
@@ -222,7 +258,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 it.copy(
                     config = nextConfig,
                     isSettingsOpen = false,
-                    bannerNotice = "已从配对链接导入服务器配置，正在连接奇奇莫拉…"
+                    bannerNotice = "已从配对链接导入服务器配置，正在连接 V3…"
                 )
             }
             connectBackend(nextConfig)
@@ -279,14 +315,16 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update {
                 it.copy(config = it.config.copy(useDemoMode = true))
             }
-            activateDemoMode("已切换为本地演示模式，随时可在设置中重连后端")
+            activateDemoMode("已切换为本地演示模式，随时可在观察手账中重连 V3")
         }
     }
 
-    fun sendMessage(rawText: String) {
+    fun sendMessage(rawText: String, overrideImageDataUrl: String? = null) {
         val trimmed = rawText.trim()
         val image = _uiState.value.pendingImage
-        if (trimmed.isEmpty() && image == null) return
+        val effectiveImageDataUrl = overrideImageDataUrl ?: image?.dataUrl
+        val previewImage = image?.previewUri?.toString() ?: overrideImageDataUrl
+        if (trimmed.isEmpty() && effectiveImageDataUrl == null) return
         if (_uiState.value.isSending) return
 
         val displayText = if (trimmed.isEmpty()) "（分享了一张照片）" else trimmed
@@ -294,7 +332,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             id = UUID.randomUUID().toString(),
             isFromUser = true,
             segments = listOf(MessageSegment(SegmentKind.SPEECH, displayText)),
-            imageUriOrDataUrl = image?.previewUri?.toString(),
+            imageUriOrDataUrl = previewImage,
             timestamp = BackendApiClient.currentTimeLabel()
         )
 
@@ -303,116 +341,167 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 messages = it.messages + userMsg,
                 pendingImage = null,
                 isSending = true,
+                streamingMessage = null,
                 toolStatusText = "奇奇莫拉正在想呢…",
                 bannerNotice = null
             )
         }
 
         if (_uiState.value.isUsingRealBackend) {
-            sendMessageToBackend(trimmed, image?.dataUrl)
+            // Allow empty text when only an image is sent
+            sendMessageToBackend(text = trimmed, imageB64 = effectiveImageDataUrl)
         } else {
-            sendMessageInDemo(userMsg, displayText, hasImage = image != null)
+            sendMessageInDemo(userMsg, displayText, hasImage = effectiveImageDataUrl != null)
         }
     }
 
     fun switchMode(targetMode: AppMode) {
-        if (_uiState.value.mode == targetMode) return
-        _uiState.update { it.copy(mode = targetMode, manualOutfitOverride = null) }
+        val previousMode = _uiState.value.mode
+        if (previousMode == targetMode) return
 
-        if (_uiState.value.isUsingRealBackend) {
-            viewModelScope.launch {
-                val cfg = _uiState.value.config
-                apiClient.sendControl(
-                    baseUrl = cfg.serverUrl,
-                    token = cfg.token,
-                    action = "set_mode",
-                    params = mapOf("mode" to targetMode.wireValue)
-                ).onSuccess { payload ->
-                    if (payload != null) {
-                        applyBootstrap(payload)
-                    } else {
-                        syncBootstrap(cfg, targetMode, silent = false)
-                    }
-                }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(bannerNotice = "切换模式失败：${err.localizedMessage ?: "请重试"}")
-                    }
-                }
-            }
-        } else {
+        if (!_uiState.value.isUsingRealBackend) {
             val payload = demoEngine.switchMode(targetMode)
             applyBootstrap(payload)
+            return
+        }
+
+        // Optimistic preview, strictly rolled back to previousMode on failure
+        _uiState.update { it.copy(mode = targetMode, manualOutfitOverride = null) }
+        viewModelScope.launch {
+            val cfg = _uiState.value.config
+            apiClient.sendControl(
+                baseUrl = cfg.serverUrl,
+                token = cfg.token,
+                payload = BackendApiClient.buildModeControlBody(targetMode)
+            ).onSuccess { control ->
+                val confirmedMode = control.mode ?: targetMode
+                _uiState.update { state ->
+                    state.copy(
+                        mode = confirmedMode,
+                        messages = control.history ?: state.messages,
+                        statusState = control.state ?: state.statusState,
+                        manualOutfitOverride = null
+                    )
+                }
+                if (control.history == null) {
+                    syncBootstrap(cfg, confirmedMode, silent = true)
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        mode = previousMode,
+                        bannerNotice = "切换模式失败：${err.message ?: "已恢复先前模式"}"
+                    )
+                }
+            }
         }
     }
 
     fun setDraftEnabled(enabled: Boolean) {
+        val previousDraft = _uiState.value.draftEnabled
+        if (previousDraft == enabled) return
+
+        if (!_uiState.value.isUsingRealBackend) {
+            applyBootstrap(demoEngine.setDraftEnabled(enabled))
+            return
+        }
+
         _uiState.update { it.copy(draftEnabled = enabled) }
-        if (_uiState.value.isUsingRealBackend) {
-            viewModelScope.launch {
-                val cfg = _uiState.value.config
-                apiClient.sendControl(
-                    baseUrl = cfg.serverUrl,
-                    token = cfg.token,
-                    action = "set_draft",
-                    params = mapOf("draft" to enabled)
-                ).onFailure { err ->
-                    _uiState.update {
-                        it.copy(bannerNotice = "更新 <draft> 失败：${err.localizedMessage ?: "网络异常"}")
-                    }
+        viewModelScope.launch {
+            val cfg = _uiState.value.config
+            apiClient.sendControl(
+                baseUrl = cfg.serverUrl,
+                token = cfg.token,
+                payload = BackendApiClient.buildDraftControlBody(enabled)
+            ).onSuccess { control ->
+                _uiState.update { it.copy(draftEnabled = control.draftEnabled ?: enabled) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        draftEnabled = previousDraft,
+                        bannerNotice = "更新 <draft> 失败：${err.message ?: "已恢复先前设置"}"
+                    )
                 }
             }
-        } else {
-            applyBootstrap(demoEngine.setDraftEnabled(enabled))
         }
     }
 
-    fun selectPiModel(preset: String) {
-        _uiState.update { it.copy(piModel = it.piModel.copy(current = preset)) }
-        if (_uiState.value.isUsingRealBackend) {
-            viewModelScope.launch {
-                val cfg = _uiState.value.config
-                apiClient.sendControl(
-                    baseUrl = cfg.serverUrl,
-                    token = cfg.token,
-                    action = "set_pi_model",
-                    params = mapOf("pi_model" to preset, "preset" to preset)
-                ).onFailure { err ->
-                    _uiState.update {
-                        it.copy(bannerNotice = "切换模型预设失败：${err.localizedMessage ?: "网络异常"}")
-                    }
+    fun selectPiModel(preset: PiModelPreset) {
+        val previousPi = _uiState.value.piModel
+        if (previousPi.currentProvider == preset.provider && previousPi.currentModel == preset.model) return
+
+        if (!_uiState.value.isUsingRealBackend) {
+            applyBootstrap(demoEngine.selectPiModel(preset))
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                piModel = state.piModel.copy(
+                    currentProvider = preset.provider,
+                    currentModel = preset.model,
+                    currentLabel = preset.label,
+                    currentThinking = preset.thinking
+                )
+            )
+        }
+        viewModelScope.launch {
+            val cfg = _uiState.value.config
+            apiClient.sendControl(
+                baseUrl = cfg.serverUrl,
+                token = cfg.token,
+                payload = BackendApiClient.buildPiModelControlBody(preset)
+            ).onSuccess { control ->
+                control.piModel?.let { confirmed ->
+                    _uiState.update { it.copy(piModel = confirmed) }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        piModel = previousPi,
+                        bannerNotice = "切换 Pi 模型失败：${err.message ?: "已恢复先前模型"}"
+                    )
                 }
             }
-        } else {
-            applyBootstrap(demoEngine.selectPiModel(preset))
         }
     }
 
     fun clearEntertainmentSession() {
         if (_uiState.value.mode != AppMode.ENTERTAINMENT) return
-        if (_uiState.value.isUsingRealBackend) {
-            viewModelScope.launch {
-                val cfg = _uiState.value.config
-                apiClient.sendControl(
-                    baseUrl = cfg.serverUrl,
-                    token = cfg.token,
-                    action = "clear_short_session",
-                    params = mapOf("mode" to AppMode.ENTERTAINMENT.wireValue)
-                ).onSuccess { payload ->
-                    if (payload != null) {
-                        applyBootstrap(payload)
-                    } else {
-                        _uiState.update { it.copy(messages = emptyList(), bannerNotice = "已清空短会话记录") }
-                    }
-                }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(bannerNotice = "清空会话失败：${err.localizedMessage ?: "请重试"}")
-                    }
-                }
-            }
-        } else {
+        if (!_uiState.value.isUsingRealBackend) {
             applyBootstrap(demoEngine.clearEntertainmentSession())
             _uiState.update { it.copy(bannerNotice = "已清空当前轻松私服短会话") }
+            return
         }
+
+        viewModelScope.launch {
+            val cfg = _uiState.value.config
+            apiClient.sendControl(
+                baseUrl = cfg.serverUrl,
+                token = cfg.token,
+                payload = BackendApiClient.buildResetControlBody()
+            ).onSuccess { control ->
+                _uiState.update { state ->
+                    state.copy(
+                        messages = control.history ?: emptyList(),
+                        statusState = control.state ?: state.statusState,
+                        bannerNotice = "已清空短会话记录"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(bannerNotice = "清空短会话失败：${err.message ?: "请重试"}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Exposed internally for deterministic testing of real V3 backend coordination.
+     */
+    internal fun configureForTest(config: ConnectionConfig) {
+        _uiState.update { it.copy(config = config) }
+        connectBackend(config)
     }
 
     private fun activateDemoMode(notice: String? = null) {
@@ -436,7 +525,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         sseConnected = false
         _uiState.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
         viewModelScope.launch {
-            val ok = syncBootstrap(config, _uiState.value.mode, silent = false)
+            val ok = syncBootstrap(config, mode = null, silent = false)
             if (ok) {
                 startSseLoop(config)
             }
@@ -445,7 +534,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun syncBootstrap(
         config: ConnectionConfig,
-        mode: AppMode,
+        mode: AppMode?,
         silent: Boolean
     ): Boolean {
         val res = apiClient.bootstrap(config.serverUrl, config.token, mode)
@@ -467,7 +556,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                         bannerNotice = if (silent) {
                             it.bannerNotice
                         } else {
-                            "后端同步失败：${err.localizedMessage ?: "请检查隧道地址与 Token"}"
+                            "后端同步失败：${err.message ?: "请检查隧道地址与 Token"}"
                         }
                     )
                 }
@@ -483,74 +572,116 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             while (true) {
                 if (!_uiState.value.isUsingRealBackend) break
                 apiClient.openEventStream(config.serverUrl, config.token).collect { event ->
-                    when (event) {
-                        is SseEvent.Connected -> {
-                            sseConnected = true
-                            retryDelayMs = 2000L
-                            _uiState.update { it.copy(connectionStatus = ConnectionStatus.CONNECTED) }
-                        }
-                        is SseEvent.ToolStatus -> {
-                            _uiState.update { it.copy(toolStatusText = event.text) }
-                        }
-                        is SseEvent.ReplyChunk -> {
-                            handleSseChunk(event)
-                        }
-                        is SseEvent.MessageDone -> {
-                            streamingBuffer.clear()
-                            _uiState.update { state ->
-                                val exists = state.messages.any { it.id == event.message.id }
-                                val updatedList = if (exists) {
-                                    state.messages.map { if (it.id == event.message.id) event.message else it }
-                                } else {
-                                    state.messages + event.message
-                                }
-                                state.copy(
-                                    messages = updatedList,
-                                    streamingMessage = null,
-                                    toolStatusText = null,
-                                    isSending = false
-                                )
-                            }
-                            maybeAutoPlay(event.message)
-                        }
-                        is SseEvent.WakeupReply -> {
-                            _uiState.update { state ->
-                                val exists = state.messages.any { it.id == event.message.id }
-                                state.copy(
-                                    messages = if (exists) state.messages else state.messages + event.message,
-                                    bannerNotice = "奇奇莫拉主动发来了一条新消息"
-                                )
-                            }
-                            maybeAutoPlay(event.message)
-                        }
-                        is SseEvent.StateUpdate -> {
-                            _uiState.update { state ->
-                                state.copy(
-                                    statusState = event.state,
-                                    mode = event.mode ?: state.mode,
-                                    draftEnabled = event.draftEnabled ?: state.draftEnabled,
-                                    manualOutfitOverride = null
-                                )
-                            }
-                        }
-                        is SseEvent.UsageUpdate -> {
-                            _uiState.update { it.copy(usage = event.usage) }
-                        }
-                        is SseEvent.Disconnected -> {
-                            sseConnected = false
-                            _uiState.update { state ->
-                                if (state.isUsingRealBackend) {
-                                    state.copy(connectionStatus = ConnectionStatus.RECONNECTING)
-                                } else {
-                                    state
-                                }
-                            }
-                        }
+                    handleSseEvent(event, config)
+                    if (event is SseEvent.Connected) {
+                        retryDelayMs = 2000L
                     }
                 }
                 if (!_uiState.value.isUsingRealBackend) break
                 delay(retryDelayMs)
                 retryDelayMs = (retryDelayMs * 2).coerceAtMost(15000L)
+            }
+        }
+    }
+
+    internal fun handleSseEvent(event: SseEvent, config: ConnectionConfig = _uiState.value.config) {
+        when (event) {
+            is SseEvent.Connected -> {
+                sseConnected = true
+                _uiState.update { it.copy(connectionStatus = ConnectionStatus.CONNECTED) }
+            }
+
+            is SseEvent.ToolStatus -> {
+                if (_uiState.value.isSending) {
+                    _uiState.update { it.copy(toolStatusText = event.text) }
+                }
+            }
+
+            is SseEvent.ReplyChunk -> {
+                if (_uiState.value.isSending) {
+                    handleSseChunk(event)
+                }
+            }
+
+            is SseEvent.WakeupReply -> {
+                val msg = event.message
+                _uiState.update { state ->
+                    val exists = state.messages.any {
+                        it.id == msg.id || (msg.turnId != null && it.turnId == msg.turnId)
+                    }
+                    state.copy(
+                        messages = if (exists) state.messages else state.messages + msg,
+                        bannerNotice = "奇奇莫拉主动发来了一条新消息"
+                    )
+                }
+                petMotionController.applyReplyExpression(msg.mood, msg.blush)
+                petMotionController.enqueueReplyActions(msg.turnId, msg.actionSequence)
+                maybeAutoPlay(msg)
+            }
+
+            is SseEvent.BotModeUpdate -> {
+                _uiState.update { it.copy(mode = event.mode, manualOutfitOverride = null) }
+            }
+
+            is SseEvent.ChatOptionUpdate -> {
+                _uiState.update { it.copy(draftEnabled = event.draftEnabled) }
+            }
+
+            is SseEvent.PiModelUpdate -> {
+                _uiState.update { state ->
+                    val cur = state.piModel
+                    val presets = event.presets ?: cur.presets
+                    val nextProvider = event.provider ?: cur.currentProvider
+                    val nextModel = event.model ?: cur.currentModel
+                    val matchedPreset = presets.firstOrNull {
+                        it.provider == nextProvider && it.model == nextModel
+                    }
+                    state.copy(
+                        piModel = cur.copy(
+                            currentProvider = nextProvider,
+                            currentModel = nextModel,
+                            currentLabel = event.label ?: matchedPreset?.label ?: nextModel,
+                            currentThinking = event.thinking ?: matchedPreset?.thinking ?: cur.currentThinking,
+                            presets = presets
+                        )
+                    )
+                }
+            }
+
+            is SseEvent.PartialStateUpdate -> {
+                _uiState.update { state ->
+                    val merged = BackendApiClient.mergeStatusState(state.statusState, event.fields)
+                    state.copy(
+                        statusState = merged,
+                        manualOutfitOverride = null
+                    )
+                }
+                val moodVal = event.fields["mood"]?.toString()
+                    ?: event.fields["心情"]?.toString()
+                    ?: _uiState.value.statusState.mood
+                val blushVal = event.fields["blush"] as? Boolean ?: false
+                petMotionController.applyReplyExpression(moodVal, blushVal)
+
+                if (event.requiresBootstrapRefresh && _uiState.value.isUsingRealBackend) {
+                    viewModelScope.launch {
+                        syncBootstrap(config, _uiState.value.mode, silent = true)
+                    }
+                }
+            }
+
+            is SseEvent.UsageUpdate -> {
+                _uiState.update { it.copy(usage = event.usage) }
+            }
+
+            is SseEvent.Disconnected -> {
+                sseConnected = false
+                _uiState.update { state ->
+                    if (state.isUsingRealBackend) {
+                        state.copy(connectionStatus = ConnectionStatus.RECONNECTING)
+                    } else {
+                        state
+                    }
+                }
             }
         }
     }
@@ -578,41 +709,49 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun sendMessageToBackend(text: String, imageDataUrl: String?) {
+    private fun sendMessageToBackend(text: String, imageB64: String?) {
         val cfg = _uiState.value.config
-        val mode = _uiState.value.mode
         streamingBuffer.clear()
         viewModelScope.launch {
-            apiClient.sendMessage(
+            apiClient.sendChat(
                 baseUrl = cfg.serverUrl,
                 token = cfg.token,
                 text = text,
-                imageBase64 = imageDataUrl,
-                mode = mode
-            ).onSuccess { directReply ->
-                if (directReply != null) {
-                    streamingBuffer.clear()
-                    _uiState.update { state ->
-                        val exists = state.messages.any { it.id == directReply.id }
-                        state.copy(
-                            messages = if (exists) state.messages else state.messages + directReply,
-                            streamingMessage = null,
-                            toolStatusText = null,
-                            isSending = false
-                        )
+                imageB64 = imageB64,
+                tts = true
+            ).onSuccess { turn ->
+                streamingBuffer.clear()
+                val replyMsg = turn.message
+                _uiState.update { state ->
+                    val alreadyAdded = state.messages.any {
+                        it.id == replyMsg.id || (replyMsg.turnId != null && it.turnId == replyMsg.turnId)
                     }
-                    maybeAutoPlay(directReply)
-                    // Refresh state & usage quietly after reply completes
-                    syncBootstrap(cfg, mode, silent = true)
+                    val updatedStatus = when {
+                        turn.fullState != null -> turn.fullState
+                        turn.statePatch.isNotEmpty() -> BackendApiClient.mergeStatusState(state.statusState, turn.statePatch)
+                        else -> state.statusState
+                    }
+                    state.copy(
+                        messages = if (alreadyAdded) state.messages else state.messages + replyMsg,
+                        mode = turn.mode ?: state.mode,
+                        statusState = updatedStatus,
+                        manualOutfitOverride = null,
+                        streamingMessage = null,
+                        toolStatusText = null,
+                        isSending = false
+                    )
                 }
-                // Otherwise wait for SSE reply_chunk / done events
+                petMotionController.applyReplyExpression(replyMsg.mood, replyMsg.blush)
+                petMotionController.enqueueReplyActions(replyMsg.turnId, replyMsg.actionSequence)
+                maybeAutoPlay(replyMsg)
             }.onFailure { err ->
+                streamingBuffer.clear()
                 _uiState.update {
                     it.copy(
                         isSending = false,
                         streamingMessage = null,
                         toolStatusText = null,
-                        bannerNotice = "消息发送失败：${err.localizedMessage ?: "请检查网络连接"}"
+                        bannerNotice = "发送失败：${err.message ?: "请检查网络连接"}"
                     )
                 }
             }
@@ -654,7 +793,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                                 isSending = false
                             )
                         }
-                        maybeAutoPlay(step.message)
+                        petMotionController.applyReplyExpression(step.message.mood, step.message.blush)
                     }
                 }
             }
@@ -663,12 +802,12 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun maybeAutoPlay(message: ChatMessage) {
         val audio = message.audioUrl ?: return
+        if (!VoicePlayerManager.isPlayableAudioUrl(audio)) return
         if (!_uiState.value.config.autoPlayVoice) return
-        // In demo mode only auto-play if it's real audio; keep demo audio tap-to-play or gentle auto-play
-        voicePlayer.play(message.id, audio, _uiState.value.config.token)
+        voicePlayer.playAutoOnce(message.id, audio, _uiState.value.config.token)
     }
 
-    private fun applyBootstrap(payload: com.example.data.model.BootstrapPayload) {
+    private fun applyBootstrap(payload: BootstrapPayload) {
         _uiState.update {
             it.copy(
                 mode = payload.mode,
@@ -676,10 +815,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 statusState = payload.state,
                 piModel = payload.piModel,
                 usage = payload.usage,
+                ttsAvailable = payload.ttsAvailable,
+                avatars = payload.avatars,
                 messages = payload.messages,
                 manualOutfitOverride = null
             )
         }
+        petMotionController.applyReplyExpression(payload.state.mood, blush = false)
     }
 
     override fun onCleared() {

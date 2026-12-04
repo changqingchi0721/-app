@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "canvas": {
+    "width": 2894,
+    "height": 4093,
+    "anchor_x": 0.5,
+    "anchor_y": 1.0
+  },
+  "action_aliases": {
+    "blink": "idle_blink",
+    "headpat": "head_pat",
+    "shy": "cheek_blush",
+    "grab": "pickup",
+    "dangle": "airborne_loop",
+    "land": "landing"
+  },
+  "outfits": [
+    {
+      "id": "maid",
+      "label": "经典女仆装",
+      "default_expression": "neutral",
+      "canvas": {
+        "width": 2894,
+        "height": 4093,
+        "anchor_x": 0.5,
+        "anchor_y": 1.0
+      },
+      "expressions": {
+        "neutral": { "image": "maid/expressions/neutral.png" },
+        "smile": { "image": "maid/expressions/smile.png" },
+        "blush": { "image": "maid/expressions/blush.png" },
+        "pout": { "image": "maid/expressions/pout.png" },
+        "sleepy": { "image": "maid/expressions/sleepy.png" }
+      },
+      "actions": {
+        "idle_blink": {
+          "fps": 18,
+          "loop": "ping_pong",
+          "frames": [
+            "maid/actions/idle_blink/001.png",
+            "maid/actions/idle_blink/002.png",
+            "maid/actions/idle_blink/003.png"
+          ]
+        },
+        "pickup": {
+          "fps": 24,
+          "loop": "none",
+          "frames": [
+            "maid/actions/pickup/001.png",
+            "maid/actions/pickup/002.png"
+          ]
+        },
+        "airborne_loop": {
+          "fps": 18,
+          "loop": "loop",
+          "frames": [
+            "maid/actions/airborne_loop/001.png",
+            "maid/actions/airborne_loop/002.png"
+          ]
+        },
+        "landing": {
+          "fps": 24,
+          "loop": "none",
+          "frames": [
+            "maid/actions/landing/001.png",
+            "maid/actions/landing/002.png"
+          ]
+        },
+        "ear_twitch": {
+          "fps": 24,
+          "loop": "none",
+          "frames": [
+            "maid/actions/ear_twitch/001.png",
+            "maid/actions/ear_twitch/002.png"
+          ]
+        },
+        "tail_swish": {
+          "fps": 24,
+          "loop": "none",
+          "frames": [
+            "maid/actions/tail_swish/001.png",
+            "maid/actions/tail_swish/002.png"
+          ]
+        }
+      },
+      "hit_zones": [
+        { "part": "ears", "label": "猫耳", "x": 0.34, "y": 0.035, "w": 0.29, "h": 0.088, "reaction_action": "ear_twitch" },
+        { "part": "head", "label": "头部", "x": 0.35, "y": 0.095, "w": 0.27, "h": 0.095, "reaction_action": "head_pat" },
+        { "part": "cheek", "label": "脸颊", "x": 0.40, "y": 0.175, "w": 0.17, "h": 0.060, "reaction_action": "cheek_blush" },
+        { "part": "chest", "label": "胸前", "x": 0.36, "y": 0.240, "w": 0.25, "h": 0.125, "reaction_action": "shy_guard" },
+        { "part": "belly", "label": "肚子", "x": 0.34, "y": 0.365, "w": 0.29, "h": 0.130, "reaction_action": "tickle_wiggle" },
+        { "part": "tail", "label": "尾巴", "x": 0.56, "y": 0.535, "w": 0.37, "h": 0.190, "reaction_action": "tail_swish" }
+      ]
+    },
+    {
+      "id": "casual",
+      "label": "居家白裙私服",
+      "default_expression": "neutral",
+      "expressions": {
+        "neutral": { "image": "casual/expressions/neutral.png" },
+        "smile": { "image": "casual/expressions/smile.png" },
+        "blush": { "image": "casual/expressions/blush.png" }
+      },
+      "actions": {},
+      "hit_zones": [
+        { "part": "ears", "label": "猫耳", "x": 0.34, "y": 0.035, "w": 0.29, "h": 0.088, "reaction_action": "ear_twitch" },
+        { "part": "head", "label": "头部", "x": 0.35, "y": 0.095, "w": 0.27, "h": 0.095, "reaction_action": "head_pat" },
+        { "part": "cheek", "label": "脸颊", "x": 0.40, "y": 0.175, "w": 0.17, "h": 0.060, "reaction_action": "cheek_blush" },
+        { "part": "chest", "label": "胸前", "x": 0.37, "y": 0.235, "w": 0.24, "h": 0.130, "reaction_action": "shy_guard" },
+        { "part": "belly", "label": "肚子", "x": 0.36, "y": 0.365, "w": 0.25, "h": 0.145, "reaction_action": "tickle_wiggle" },
+        { "part": "tail", "label": "尾巴", "x": 0.56, "y": 0.545, "w": 0.37, "h": 0.185, "reaction_action": "tail_swish" }
+      ]
+    }
+  ]
+}

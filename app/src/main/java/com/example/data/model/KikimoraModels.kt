@@ -16,26 +16,20 @@ enum class AppMode(val wireValue: String, val label: String, val subtitle: Strin
     }
 }
 
-enum class StageOutfit(val label: String, val shortBadge: String) {
-    MAID("经典女仆装", "女仆装"),
-    CASUAL("居家白裙私服", "居家私服");
+enum class StageOutfit(val id: String, val label: String, val shortBadge: String) {
+    MAID("maid", "经典女仆装", "女仆装"),
+    CASUAL("casual", "居家白裙私服", "居家私服");
 
     fun toggled(): StageOutfit = if (this == MAID) CASUAL else MAID
-}
 
-/**
- * Architectural extension hook for <KikimoraStage>:
- * Currently renders high-res transparent dual PNG sprites; ready to swap in
- * looping 1.4s anime_6B blink videos (LoopingVideo) seamlessly later.
- */
-sealed interface StageMediaSource {
-    val outfit: StageOutfit
-
-    data class StaticSprite(override val outfit: StageOutfit) : StageMediaSource
-    data class LoopingVideo(
-        override val outfit: StageOutfit,
-        val videoUri: String
-    ) : StageMediaSource
+    companion object {
+        fun fromId(id: String?): StageOutfit {
+            return when (id?.lowercase()) {
+                "casual", "shirt", "home", "entertainment" -> CASUAL
+                else -> MAID
+            }
+        }
+    }
 }
 
 enum class SegmentKind {
@@ -50,14 +44,18 @@ data class MessageSegment(
 
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
+    val turnId: String? = null,
     val isFromUser: Boolean,
     val segments: List<MessageSegment>,
     val mood: String = "neutral",
+    val blush: Boolean = false,
+    val avatarUrl: String? = null,
     val audioUrl: String? = null,
     val imageUriOrDataUrl: String? = null,
     val timestamp: String = "",
     val isWakeup: Boolean = false,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val actionSequence: List<String> = emptyList()
 )
 
 data class KikimoraStatusState(
@@ -81,9 +79,6 @@ data class KikimoraStatusState(
         return if (mode == AppMode.ENTERTAINMENT) StageOutfit.CASUAL else StageOutfit.MAID
     }
 
-    /**
-     * Ordered 8 grid cards + 9th item (affection progress bar) = full 9-item observation notebook.
-     */
     fun gridEntries(): List<Pair<String, String>> {
         val base = mutableListOf(
             "场景" to scene,
@@ -104,27 +99,45 @@ data class KikimoraStatusState(
     }
 }
 
+data class PiModelPreset(
+    val label: String,
+    val provider: String,
+    val model: String,
+    val thinking: String? = null
+) {
+    val key: String get() = "$provider::$model"
+}
+
 data class PiModelConfig(
-    val current: String = "kimi-companion-v2",
-    val presets: List<String> = listOf(
-        "kimi-companion-v2",
-        "gemini-2.5-pro-roleplay",
-        "claude-sonnet-maid",
-        "local-qwen-fast"
+    val currentProvider: String = "demo",
+    val currentModel: String = "kimi-companion-v2",
+    val currentLabel: String = "kimi-companion-v2",
+    val currentThinking: String? = null,
+    val presets: List<PiModelPreset> = listOf(
+        PiModelPreset("Kimi Companion V2", "moonshot", "kimi-companion-v2"),
+        PiModelPreset("Gemini 2.5 Pro", "google", "gemini-2.5-pro", thinking = "medium"),
+        PiModelPreset("Claude Sonnet", "anthropic", "claude-sonnet-4"),
+        PiModelPreset("Local Qwen Fast", "ollama", "qwen2.5-14b")
     )
-)
+) {
+    val displayLabel: String
+        get() = presets.firstOrNull {
+            it.provider == currentProvider && it.model == currentModel
+        }?.label ?: currentLabel.ifBlank { currentModel.ifBlank { "默认模型" } }
+}
 
 data class UsageSummary(
-    val calls: Int = 12,
-    val tokens: Long = 18420L,
-    val costCny: Double = 0.24
+    val calls: Int = 0,
+    val tokens: Long = 0L,
+    val costCny: Double = 0.0
 )
 
 data class ConnectionConfig(
     val serverUrl: String = "",
     val token: String = "",
     val useDemoMode: Boolean = true,
-    val autoPlayVoice: Boolean = true
+    val autoPlayVoice: Boolean = true,
+    val petScale: Float = 1.0f
 )
 
 enum class ConnectionStatus {
@@ -147,7 +160,25 @@ data class BootstrapPayload(
     val state: KikimoraStatusState,
     val piModel: PiModelConfig,
     val usage: UsageSummary,
-    val messages: List<ChatMessage>
+    val ttsAvailable: Boolean = false,
+    val avatars: Map<String, String> = emptyMap(),
+    val messages: List<ChatMessage> = emptyList()
+)
+
+data class ChatTurnResponse(
+    val message: ChatMessage,
+    val mode: AppMode? = null,
+    val statePatch: Map<String, Any?> = emptyMap(),
+    val fullState: KikimoraStatusState? = null
+)
+
+data class ControlResponse(
+    val mode: AppMode? = null,
+    val draftEnabled: Boolean? = null,
+    val piModel: PiModelConfig? = null,
+    val history: List<ChatMessage>? = null,
+    val state: KikimoraStatusState? = null,
+    val needsBootstrapRefresh: Boolean = false
 )
 
 sealed interface SseEvent {
@@ -160,18 +191,23 @@ sealed interface SseEvent {
         val mood: String? = null
     ) : SseEvent
 
-    data class MessageDone(
-        val message: ChatMessage
-    ) : SseEvent
-
     data class WakeupReply(
         val message: ChatMessage
     ) : SseEvent
 
-    data class StateUpdate(
-        val state: KikimoraStatusState,
-        val mode: AppMode? = null,
-        val draftEnabled: Boolean? = null
+    data class BotModeUpdate(val mode: AppMode) : SseEvent
+    data class ChatOptionUpdate(val draftEnabled: Boolean) : SseEvent
+    data class PiModelUpdate(
+        val provider: String?,
+        val model: String?,
+        val label: String?,
+        val thinking: String?,
+        val presets: List<PiModelPreset>?
+    ) : SseEvent
+
+    data class PartialStateUpdate(
+        val fields: Map<String, Any?>,
+        val requiresBootstrapRefresh: Boolean = false
     ) : SseEvent
 
     data class UsageUpdate(val usage: UsageSummary) : SseEvent

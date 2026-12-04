@@ -1,0 +1,189 @@
+package com.example
+
+import androidx.compose.ui.graphics.ImageBitmap
+import com.example.audio.VoicePlayerManager
+import com.example.data.model.AppMode
+import com.example.data.model.KikimoraStatusState
+import com.example.data.model.StageOutfit
+import com.example.pet.PetActionClip
+import com.example.pet.PetAssetProvider
+import com.example.pet.PetBodyPart
+import com.example.pet.PetCanvasSpec
+import com.example.pet.PetFrameRef
+import com.example.pet.PetHitZone
+import com.example.pet.PetMotionController
+import com.example.pet.PetMotionPhase
+import com.example.pet.PetVisualSprite
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pure JVM unit tests (no Robolectric SDK download required) verifying desktop-pet physics,
+ * hit-zone mapping, deferred reply action sequencing, outfit inference, and playable audio guards.
+ */
+class PetMotionControllerUnitTest {
+
+    private class FakePetAssetProvider : PetAssetProvider {
+        private val canvas = PetCanvasSpec(2894, 4093, 0.5f, 1.0f)
+        private val zones = listOf(
+            PetHitZone(PetBodyPart.EARS, 0.34f, 0.035f, 0.29f, 0.088f),
+            PetHitZone(PetBodyPart.HEAD, 0.35f, 0.095f, 0.27f, 0.095f),
+            PetHitZone(PetBodyPart.CHEEK, 0.40f, 0.175f, 0.17f, 0.060f),
+            PetHitZone(PetBodyPart.CHEST, 0.36f, 0.240f, 0.25f, 0.125f),
+            PetHitZone(PetBodyPart.BELLY, 0.34f, 0.365f, 0.29f, 0.130f),
+            PetHitZone(PetBodyPart.TAIL, 0.56f, 0.535f, 0.37f, 0.190f)
+        )
+
+        override fun resolveExpressionId(mood: String, blush: Boolean): String =
+            if (blush) "blush" else mood.lowercase().ifBlank { "neutral" }
+
+        override fun resolveSprite(outfit: StageOutfit, expressionId: String) = PetVisualSprite(
+            outfitId = outfit.id,
+            expressionId = expressionId,
+            frame = PetFrameRef.DrawableResRef(0),
+            canvas = canvas,
+            isPlaceholder = true
+        )
+
+        override fun resolveAction(outfit: StageOutfit, actionId: String): PetActionClip? = null
+        override fun getHitZones(outfit: StageOutfit): List<PetHitZone> = zones
+        override fun hitTest(outfit: StageOutfit, normalizedX: Float, normalizedY: Float): PetHitZone? =
+            zones.firstOrNull { it.containsNormalized(normalizedX, normalizedY) }
+
+        override fun getCanvasSpec(outfit: StageOutfit): PetCanvasSpec = canvas
+        override fun getDecodedBitmap(frame: PetFrameRef): ImageBitmap? = null
+        override suspend fun preloadCommonAssets() = Unit
+        override fun hasExternalManifest(): Boolean = false
+    }
+
+    @Test
+    fun `pickup airborne flick midair catch landing and reset stay within viewport bounds`() {
+        val controller = PetMotionController(FakePetAssetProvider())
+        controller.updateBounds(
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1600f,
+            petWidthPx = 300f,
+            petHeightPx = 420f
+        )
+
+        val defaultX = controller.state.value.offsetX
+        val defaultY = controller.state.value.offsetY
+
+        // 1. Grab -> drag -> clamp inside [0..780, 0..1180]
+        controller.onGrabStart()
+        assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
+        assertEquals(PetMotionController.ACTION_PICKUP, controller.state.value.activeActionId)
+
+        controller.onDragDelta(-2000f, -2000f)
+        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
+        assertEquals(0f, controller.state.value.offsetX, 0.01f)
+        assertEquals(0f, controller.state.value.offsetY, 0.01f)
+
+        // 2. Fast flick enters inertial flight and bounces within safe bounds
+        controller.onDragRelease(velocityXPxPerSec = 1900f, velocityYPxPerSec = -600f)
+        assertEquals(PetMotionPhase.THROWN_FLIGHT, controller.state.value.motionPhase)
+
+        repeat(15) {
+            controller.stepPhysics(0.016f)
+            assertTrue(controller.state.value.offsetX in 0f..780f)
+            assertTrue(controller.state.value.offsetY in 0f..1180f)
+        }
+
+        // 3. Catch mid-air stops flight velocity and returns to grab state
+        controller.onGrabStart()
+        assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
+        assertEquals(0f, controller.state.value.velocityX, 0.001f)
+        assertEquals(0f, controller.state.value.velocityY, 0.001f)
+
+        // 4. Slow release above floor falls to floor, lands, and settles to idle
+        controller.onDragDelta(100f, 100f)
+        controller.onDragRelease(velocityXPxPerSec = 40f, velocityYPxPerSec = 20f)
+        assertEquals(PetMotionPhase.THROWN_FLIGHT, controller.state.value.motionPhase)
+
+        var steps = 0
+        while (controller.state.value.motionPhase == PetMotionPhase.THROWN_FLIGHT && steps < 400) {
+            controller.stepPhysics(0.016f)
+            steps++
+        }
+        assertEquals(PetMotionPhase.LANDING, controller.state.value.motionPhase)
+        assertEquals(1180f, controller.state.value.offsetY, 0.01f)
+
+        controller.finishLanding()
+        assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
+
+        // 5. Reset restores exact default stage position
+        controller.resetPosition()
+        assertEquals(defaultX, controller.state.value.offsetX, 0.01f)
+        assertEquals(defaultY, controller.state.value.offsetY, 0.01f)
+        assertFalse(controller.state.value.hasCustomPosition)
+    }
+
+    @Test
+    fun `single tap paw feedback and double tap ears head and tail reactions work cleanly`() {
+        val controller = PetMotionController(FakePetAssetProvider())
+        controller.updateBounds(1000f, 1500f, 300f, 400f)
+
+        controller.onSingleTap(120f, 200f)
+        val paw = controller.state.value.pawFeedback
+        assertNotNull(paw)
+        controller.clearPawFeedback(paw!!.id)
+        assertNull(controller.state.value.pawFeedback)
+
+        val ears = controller.onDoubleTap(300f * 0.48f, 400f * 0.07f, StageOutfit.MAID)
+        assertEquals(PetBodyPart.EARS, ears?.part)
+        assertTrue(controller.state.value.blushActive)
+        assertEquals(PetMotionPhase.PART_REACTION, controller.state.value.motionPhase)
+
+        val head = controller.onDoubleTap(300f * 0.48f, 400f * 0.145f, StageOutfit.CASUAL)
+        assertEquals(PetBodyPart.HEAD, head?.part)
+
+        val tail = controller.onDoubleTap(300f * 0.76f, 400f * 0.62f, StageOutfit.MAID)
+        assertEquals(PetBodyPart.TAIL, tail?.part)
+
+        controller.finishReactionOrAction()
+        assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
+    }
+
+    @Test
+    fun `deferred backend reply action_sequence waits for drag to finish and deduplicates turn_id`() {
+        val controller = PetMotionController(FakePetAssetProvider())
+        controller.updateBounds(1000f, 1500f, 300f, 400f)
+
+        controller.onGrabStart()
+        controller.onDragDelta(20f, -30f)
+        controller.enqueueReplyActions(turnId = "turn-7", actions = listOf("greet", "curtsy"))
+        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
+        assertEquals(listOf("greet", "curtsy"), controller.state.value.pendingReplyActions)
+
+        controller.enterLanding()
+        controller.finishLanding()
+        assertEquals(PetMotionPhase.REPLY_ACTION, controller.state.value.motionPhase)
+        assertEquals("greet", controller.state.value.activeActionId)
+
+        // Duplicate turn_id ignored
+        controller.enqueueReplyActions(turnId = "turn-7", actions = listOf("greet"))
+        controller.finishReactionOrAction()
+        assertEquals("curtsy", controller.state.value.activeActionId)
+
+        controller.finishReactionOrAction()
+        assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
+    }
+
+    @Test
+    fun `audio url guard and outfit inference behave strictly`() {
+        assertFalse(VoicePlayerManager.isPlayableAudioUrl(null))
+        assertFalse(VoicePlayerManager.isPlayableAudioUrl(""))
+        assertFalse(VoicePlayerManager.isPlayableAudioUrl("demo://voice/fake"))
+        assertTrue(VoicePlayerManager.isPlayableAudioUrl("https://v3.local/api/mobile/audio/1.wav"))
+
+        val casualState = KikimoraStatusState(outfit = "居家白裙与黑色拉链外套")
+        assertEquals(StageOutfit.CASUAL, casualState.inferOutfit(AppMode.CHAT))
+        val neutralState = KikimoraStatusState(outfit = "日常装")
+        assertEquals(StageOutfit.CASUAL, neutralState.inferOutfit(AppMode.ENTERTAINMENT))
+        assertEquals(StageOutfit.MAID, neutralState.inferOutfit(AppMode.CHAT))
+    }
+}

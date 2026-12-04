@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ConnectionConfig
@@ -22,6 +23,7 @@ class SettingsRepository(private val context: Context) {
         val AUTH_TOKEN = stringPreferencesKey("auth_token")
         val USE_DEMO_MODE = booleanPreferencesKey("use_demo_mode")
         val AUTO_PLAY_VOICE = booleanPreferencesKey("auto_play_voice")
+        val PET_SCALE = floatPreferencesKey("pet_scale")
     }
 
     val configFlow: Flow<ConnectionConfig> = context.kikimoraDataStore.data.map { prefs ->
@@ -29,11 +31,13 @@ class SettingsRepository(private val context: Context) {
         val token = prefs[Keys.AUTH_TOKEN].orEmpty()
         val useDemo = prefs[Keys.USE_DEMO_MODE] ?: url.isBlank()
         val autoPlay = prefs[Keys.AUTO_PLAY_VOICE] ?: true
+        val petScale = (prefs[Keys.PET_SCALE] ?: 1.0f).coerceIn(0.65f, 1.35f)
         ConnectionConfig(
             serverUrl = url,
             token = token,
             useDemoMode = useDemo,
-            autoPlayVoice = autoPlay
+            autoPlayVoice = autoPlay,
+            petScale = petScale
         )
     }
 
@@ -54,6 +58,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAutoPlayVoice(enabled: Boolean) {
         context.kikimoraDataStore.edit { prefs ->
             prefs[Keys.AUTO_PLAY_VOICE] = enabled
+        }
+    }
+
+    suspend fun setPetScale(scale: Float) {
+        context.kikimoraDataStore.edit { prefs ->
+            prefs[Keys.PET_SCALE] = scale.coerceIn(0.65f, 1.35f)
         }
     }
 }

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,6 +56,7 @@ import com.example.ui.components.ChatMessageItem
 import com.example.ui.components.CollapsibleStageShowcase
 import com.example.ui.components.ConnectionSettingsDialog
 import com.example.ui.components.ImageLightboxOverlay
+import com.example.ui.components.InteractivePetOverlay
 import com.example.ui.components.KikimoraTopBar
 import com.example.ui.components.ObservationNotebookDrawer
 import com.example.ui.components.StationeryInputDock
@@ -69,6 +69,7 @@ fun CompanionScreen(
     viewModel: CompanionViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val petState by viewModel.petMotionController.state.collectAsStateWithLifecycle()
     val colors = KikimoraColors.current
 
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -76,7 +77,6 @@ fun CompanionScreen(
 
     val listState = rememberLazyListState()
 
-    // Zero-permission Android Photo Picker (Play Policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -84,6 +84,10 @@ fun CompanionScreen(
             viewModel.attachPickedImage(uri)
         }
     }
+
+    val isEmptyChat = uiState.messages.isEmpty() &&
+        uiState.streamingMessage == null &&
+        uiState.toolStatusText == null
 
     val totalDisplayItems = uiState.messages.size +
         (if (uiState.streamingMessage != null) 1 else 0) +
@@ -95,7 +99,6 @@ fun CompanionScreen(
         }
     }
 
-    // Intercept system back button for overlays in proper priority order
     BackHandler(enabled = uiState.lightboxImage != null) {
         viewModel.closeLightbox()
     }
@@ -133,7 +136,6 @@ fun CompanionScreen(
                     onOpenSettings = viewModel::openSettings
                 )
 
-                // Gentle status / error / wakeup notification banner
                 AnimatedVisibility(visible = !uiState.bannerNotice.isNullOrBlank()) {
                     uiState.bannerNotice?.let { notice ->
                         val isError = uiState.connectionStatus == ConnectionStatus.OFFLINE
@@ -147,6 +149,7 @@ fun CompanionScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("status_banner_notice")
                         ) {
                             Row(
                                 modifier = Modifier
@@ -184,29 +187,29 @@ fun CompanionScreen(
                     }
                 }
 
-                // Expandable pull-down sprite showcase on main screen
                 CollapsibleStageShowcase(
-                    visible = uiState.isStageExpanded && (uiState.messages.isNotEmpty() || uiState.streamingMessage != null),
-                    mediaSource = uiState.stageMediaSource,
+                    visible = uiState.isStageExpanded && !isEmptyChat,
+                    outfit = uiState.activeOutfit,
+                    assetProvider = viewModel.petAssetProvider,
+                    expressionId = petState.expressionId,
+                    blushActive = petState.blushActive,
                     mode = uiState.mode,
                     statusState = uiState.statusState,
                     onToggleOutfitPreview = viewModel::toggleOutfitPreview,
                     onCollapse = { viewModel.setStageExpanded(false) }
                 )
 
-                // Center viewport: Empty welcome full-body stage OR message stream
+                // Safe Chat Viewport Box: bounded strictly between top bar and bottom input dock!
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (uiState.messages.isEmpty() && uiState.streamingMessage == null && uiState.toolStatusText == null) {
+                    if (isEmptyChat) {
                         WelcomeStageBackdrop(
-                            mediaSource = uiState.stageMediaSource,
-                            onQuickPromptClick = { prompt ->
-                                viewModel.sendMessage(prompt)
-                            },
+                            outfit = uiState.activeOutfit,
+                            onQuickPromptClick = { prompt -> viewModel.sendMessage(prompt) },
                             onToggleOutfitPreview = viewModel::toggleOutfitPreview,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -219,7 +222,7 @@ fun CompanionScreen(
                                 start = 16.dp,
                                 end = 16.dp,
                                 top = 12.dp,
-                                bottom = 14.dp
+                                bottom = 140.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
@@ -234,7 +237,7 @@ fun CompanionScreen(
                                 ChatMessageItem(
                                     message = message,
                                     outfit = uiState.activeOutfit,
-                                    avatarUrl = viewModel.avatarUrlFor(message.mood),
+                                    avatarUrl = viewModel.avatarUrlFor(message.mood, message.avatarUrl),
                                     playbackState = uiState.playbackState,
                                     onToggleAudio = viewModel::toggleAudioPlayback,
                                     onImageClick = viewModel::openLightbox
@@ -246,7 +249,7 @@ fun CompanionScreen(
                                     ChatMessageItem(
                                         message = streaming,
                                         outfit = uiState.activeOutfit,
-                                        avatarUrl = viewModel.avatarUrlFor(streaming.mood),
+                                        avatarUrl = viewModel.avatarUrlFor(streaming.mood, streaming.avatarUrl),
                                         playbackState = uiState.playbackState,
                                         onToggleAudio = viewModel::toggleAudioPlayback,
                                         onImageClick = viewModel::openLightbox
@@ -261,9 +264,19 @@ fun CompanionScreen(
                             }
                         }
                     }
+
+                    // Interactive desktop-pet sprite layer bounded strictly above the input bar
+                    InteractivePetOverlay(
+                        controller = viewModel.petMotionController,
+                        assetProvider = viewModel.petAssetProvider,
+                        outfit = uiState.activeOutfit,
+                        petScale = uiState.config.petScale,
+                        centerByDefault = isEmptyChat,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
-                // Bottom Stationery Input Dock
+                // Bottom Stationery Input Dock (never obstructed by the pet viewport above)
                 StationeryInputDock(
                     inputText = inputText,
                     onInputChange = { inputText = it },
@@ -284,13 +297,18 @@ fun CompanionScreen(
                 )
             }
 
-            // Expanded Tablet Canonical Supporting Pane
             if (isExpandedWidth) {
                 ObservationNotebookDrawer(
-                    mediaSource = uiState.stageMediaSource,
+                    outfit = uiState.activeOutfit,
+                    assetProvider = viewModel.petAssetProvider,
+                    expressionId = petState.expressionId,
+                    blushActive = petState.blushActive,
                     statusState = uiState.statusState,
                     mode = uiState.mode,
                     draftEnabled = uiState.draftEnabled,
+                    autoPlayVoice = uiState.config.autoPlayVoice,
+                    ttsAvailable = uiState.ttsAvailable,
+                    petScale = uiState.config.petScale,
                     piModel = uiState.piModel,
                     usage = uiState.usage,
                     connectionStatus = uiState.connectionStatus,
@@ -299,6 +317,9 @@ fun CompanionScreen(
                     onToggleOutfitPreview = viewModel::toggleOutfitPreview,
                     onSwitchMode = viewModel::switchMode,
                     onSetDraftEnabled = viewModel::setDraftEnabled,
+                    onSetAutoPlayVoice = viewModel::setAutoPlayVoice,
+                    onSetPetScale = viewModel::setPetScale,
+                    onResetPetPosition = viewModel::resetPetPosition,
                     onSelectPiModel = viewModel::selectPiModel,
                     onClearEntertainmentSession = viewModel::clearEntertainmentSession,
                     onOpenSettings = viewModel::openSettings,
@@ -307,7 +328,6 @@ fun CompanionScreen(
             }
         }
 
-        // Right-side Slide-Over Observation Notebook Drawer for Compact/Medium screens
         if (!isExpandedWidth) {
             AnimatedVisibility(
                 visible = isDrawerOpen,
@@ -333,10 +353,16 @@ fun CompanionScreen(
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
                 ObservationNotebookDrawer(
-                    mediaSource = uiState.stageMediaSource,
+                    outfit = uiState.activeOutfit,
+                    assetProvider = viewModel.petAssetProvider,
+                    expressionId = petState.expressionId,
+                    blushActive = petState.blushActive,
                     statusState = uiState.statusState,
                     mode = uiState.mode,
                     draftEnabled = uiState.draftEnabled,
+                    autoPlayVoice = uiState.config.autoPlayVoice,
+                    ttsAvailable = uiState.ttsAvailable,
+                    petScale = uiState.config.petScale,
                     piModel = uiState.piModel,
                     usage = uiState.usage,
                     connectionStatus = uiState.connectionStatus,
@@ -345,6 +371,9 @@ fun CompanionScreen(
                     onToggleOutfitPreview = viewModel::toggleOutfitPreview,
                     onSwitchMode = viewModel::switchMode,
                     onSetDraftEnabled = viewModel::setDraftEnabled,
+                    onSetAutoPlayVoice = viewModel::setAutoPlayVoice,
+                    onSetPetScale = viewModel::setPetScale,
+                    onResetPetPosition = viewModel::resetPetPosition,
                     onSelectPiModel = viewModel::selectPiModel,
                     onClearEntertainmentSession = viewModel::clearEntertainmentSession,
                     onOpenSettings = {
@@ -356,7 +385,6 @@ fun CompanionScreen(
             }
         }
 
-        // Connection & Pairing Settings Modal
         if (uiState.isSettingsOpen) {
             ConnectionSettingsDialog(
                 config = uiState.config,
@@ -368,7 +396,6 @@ fun CompanionScreen(
             )
         }
 
-        // Full-Screen Photo Lightbox Viewer
         uiState.lightboxImage?.let { img ->
             ImageLightboxOverlay(
                 imageSource = img,

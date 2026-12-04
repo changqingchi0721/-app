@@ -6,6 +6,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.MessageSegment
 import com.example.data.model.PiModelConfig
+import com.example.data.model.PiModelPreset
 import com.example.data.model.SegmentKind
 import com.example.data.model.UsageSummary
 import kotlinx.coroutines.delay
@@ -24,9 +25,9 @@ sealed interface DemoStreamStep {
 }
 
 /**
- * Built-in local demo companion engine so users can experience full narration/speech postcard
- * formatting, streaming replies, image appreciation, voice progress bar, 9-item status updates,
- * and maid <-> casual outfit cross-fade immediately even before connecting a PC backend.
+ * Local offline demo companion engine.
+ * Preserves multi-segment narration/speech streaming, photo appreciation, 9-item status,
+ * and dual-outfit switching without emitting fake simulated audio URLs.
  */
 class LocalDemoEngine {
 
@@ -70,6 +71,8 @@ class LocalDemoEngine {
             state = activeState(),
             piModel = piModel,
             usage = usage,
+            ttsAvailable = false,
+            avatars = emptyMap(),
             messages = activeHistory().toList()
         )
     }
@@ -84,8 +87,13 @@ class LocalDemoEngine {
         return bootstrap(currentMode)
     }
 
-    fun selectPiModel(preset: String): BootstrapPayload {
-        piModel = piModel.copy(current = preset)
+    fun selectPiModel(preset: PiModelPreset): BootstrapPayload {
+        piModel = piModel.copy(
+            currentProvider = preset.provider,
+            currentModel = preset.model,
+            currentLabel = preset.label,
+            currentThinking = preset.thinking
+        )
         return bootstrap(currentMode)
     }
 
@@ -112,12 +120,19 @@ class LocalDemoEngine {
             else -> "奇奇莫拉正在翻看手账并想您的话…"
         }
         emit(DemoStreamStep.ToolStatus(toolHint))
-        delay(550L)
+        delay(450L)
 
         val current = activeState()
-        val (segments, mood, nextState) = when {
-            hasImage -> Triple(
-                listOf(
+        data class DemoOutcome(
+            val segments: List<MessageSegment>,
+            val mood: String,
+            val blush: Boolean,
+            val nextState: KikimoraStatusState
+        )
+
+        val outcome = when {
+            hasImage -> DemoOutcome(
+                segments = listOf(
                     MessageSegment(
                         SegmentKind.NARRATION,
                         "奇奇莫拉微微俯身凑近屏幕，浅绿色的眸子亮了起来，猫耳也因为好奇轻轻向前倾了一点。"
@@ -127,8 +142,9 @@ class LocalDemoEngine {
                         "哇，这张照片拍得真好看呢，主人！光线柔和得像明信片一样……谢谢主人特地把眼前的风景分享给奇奇莫拉，我会好好记在今天的观察手账里的。"
                     )
                 ),
-                "blush",
-                current.copy(
+                mood = "blush",
+                blush = true,
+                nextState = current.copy(
                     mood = "欣喜害羞",
                     activity = "珍藏主人刚分享的照片",
                     thought = "主人愿意把看到的风景分享给我，心里暖暖的～",
@@ -136,19 +152,20 @@ class LocalDemoEngine {
                 )
             )
 
-            wantsCasual -> Triple(
-                listOf(
+            wantsCasual -> DemoOutcome(
+                segments = listOf(
                     MessageSegment(
                         SegmentKind.NARRATION,
                         "她轻快地转了个身，将黑白女仆围裙仔细叠好放回椅背，换上了轻盈的白色连衣裙并松松披上黑色拉链外套，柔顺的长发垂在肩头。"
                     ),
                     MessageSegment(
                         SegmentKind.SPEECH,
-                        "呼……换好居家私服啦，主人觉得这身白裙配黑外套怎么样？感觉整个人都放松下来了呢，接下来不管是闲聊还是逛点有趣的，奇奇莫拉都陪着您哦。"
+                        "呼……换好居家私服啦，主人觉得这身白裙配黑外套怎么样？感觉整个人都放松下来了呢，您也可以直接拎起或轻拍立绘和我互动哦。"
                     )
                 ),
-                "smile",
-                current.copy(
+                mood = "smile",
+                blush = false,
+                nextState = current.copy(
                     scene = "阳光午后窗边",
                     outfit = "居家白裙与黑色拉链外套（私服）",
                     mood = "轻松愉悦",
@@ -159,8 +176,8 @@ class LocalDemoEngine {
                 )
             )
 
-            wantsMaid -> Triple(
-                listOf(
+            wantsMaid -> DemoOutcome(
+                segments = listOf(
                     MessageSegment(
                         SegmentKind.NARRATION,
                         "奇奇莫拉认真理平黑白荷叶边围裙与领口蝴蝶结，双脚并拢向主人行了一个标准的轻礼，猫耳精神地立起。"
@@ -170,8 +187,9 @@ class LocalDemoEngine {
                         "已经重新换回经典女仆装啦。请问主人今天有什么需要奇奇莫拉效劳的吗？红茶已经温好了，随时都可以为您端上来呢。"
                     )
                 ),
-                "smile",
-                current.copy(
+                mood = "smile",
+                blush = false,
+                nextState = current.copy(
                     scene = "暖阳客厅",
                     outfit = "经典黑白荷叶边女仆装",
                     mood = "认真乖巧",
@@ -182,8 +200,8 @@ class LocalDemoEngine {
                 )
             )
 
-            lower.contains("累") || lower.contains("辛苦") || lower.contains("忙") -> Triple(
-                listOf(
+            lower.contains("累") || lower.contains("辛苦") || lower.contains("忙") -> DemoOutcome(
+                segments = listOf(
                     MessageSegment(
                         SegmentKind.NARRATION,
                         "听到主人的话，她轻轻抿了抿唇，放轻脚步走到您身旁，端起温热的白瓷杯递到您手边，尾巴安抚般缓慢摆动着。"
@@ -193,8 +211,9 @@ class LocalDemoEngine {
                         "主人今天辛苦了呢……先什么都别想，靠下来歇一会儿吧。奇奇莫拉会安静地守在这里，等您缓过气来再慢慢聊也没关系的。"
                     )
                 ),
-                "blush",
-                current.copy(
+                mood = "blush",
+                blush = true,
+                nextState = current.copy(
                     mood = "温柔心疼",
                     activity = "端来温热红茶陪伴主人休息",
                     thought = "希望能让主人在我身边彻底卸下疲惫呀。",
@@ -202,43 +221,25 @@ class LocalDemoEngine {
                 )
             )
 
-            lower.contains("做什么") || lower.contains("状态") || lower.contains("今天") -> Triple(
-                listOf(
-                    MessageSegment(
-                        SegmentKind.NARRATION,
-                        "她捧起怀里的小手账本轻轻翻过一页，指尖划过刚刚写下的暖棕色字迹，抬起眼柔和地望向主人。"
-                    ),
-                    MessageSegment(
-                        SegmentKind.SPEECH,
-                        "刚才一直在${current.scene}里${current.activity}呢。您随时可以滑开右侧的「奇奇莫拉观察手账」，我当前的衣着、心情还有好感度都老老实实记在里面啦。"
-                    )
-                ),
-                "smile",
-                current.copy(
-                    mood = "开心雀跃",
-                    thought = "主人主动关心我的近况了，好开心！",
-                    affection = (current.affection + 1).coerceAtMost(100)
-                )
-            )
-
             else -> {
                 val replySpeech = if (currentMode == AppMode.ENTERTAINMENT) {
                     "嗯嗯，我正认真听着呢！主人刚刚说的「$userText」听起来好有意思，要不我们顺着这个再多聊两句吧？"
                 } else {
-                    "明白了，主人。关于您提到的「$userText」，奇奇莫拉已经记在心里啦——随时都愿意陪着您一点点聊下去哦。"
+                    "明白了，主人。关于您提到的「$userText」，奇奇莫拉已经记在心里啦——您也可以试着拖动我或者双击我的猫耳和尾巴互动哦。"
                 }
                 val narration = if (currentMode == AppMode.ENTERTAINMENT) {
                     "奇奇莫拉抱着软乎乎的抱枕轻轻晃了晃腿，外套袖口微微滑落，一双浅绿色的眼睛亮晶晶地看着主人。"
                 } else {
                     "奇奇莫拉轻轻偏了偏头，发丝随着猫耳的微微颤动轻拂过脸颊，嘴角浮现出一抹温柔的弧度。"
                 }
-                Triple(
-                    listOf(
+                DemoOutcome(
+                    segments = listOf(
                         MessageSegment(SegmentKind.NARRATION, narration),
                         MessageSegment(SegmentKind.SPEECH, replySpeech)
                     ),
-                    "smile",
-                    current.copy(
+                    mood = "smile",
+                    blush = false,
+                    nextState = current.copy(
                         mood = if (currentMode == AppMode.ENTERTAINMENT) "轻松开心" else "温柔专注",
                         activity = "专心陪主人聊天",
                         thought = "只要能和主人说话，时间就变得软绵绵的呢。",
@@ -248,42 +249,42 @@ class LocalDemoEngine {
             }
         }
 
-        // Smooth typewriter streaming across segments
         val builtSegments = mutableListOf<MessageSegment>()
-        for (segment in segments) {
+        for (segment in outcome.segments) {
             val acc = StringBuilder()
-            val stepSize = 3
             var idx = 0
             while (idx < segment.text.length) {
-                val end = (idx + stepSize).coerceAtMost(segment.text.length)
+                val end = (idx + 3).coerceAtMost(segment.text.length)
                 acc.append(segment.text.substring(idx, end))
                 val preview = builtSegments + MessageSegment(segment.kind, acc.toString())
-                emit(DemoStreamStep.StreamingPreview(preview, mood))
-                delay(42L)
+                emit(DemoStreamStep.StreamingPreview(preview, outcome.mood))
+                delay(36L)
                 idx = end
             }
             builtSegments.add(segment)
         }
 
         if (currentMode == AppMode.ENTERTAINMENT) {
-            entertainmentState = nextState
+            entertainmentState = outcome.nextState
         } else {
-            chatState = nextState
+            chatState = outcome.nextState
         }
 
-        val addedTokens = (userText.length * 4 + segments.sumOf { it.text.length } * 3 + 120).toLong()
+        val addedTokens = (userText.length * 4 + outcome.segments.sumOf { it.text.length } * 3 + 120).toLong()
         usage = usage.copy(
             calls = usage.calls + 1,
             tokens = usage.tokens + addedTokens,
             costCny = usage.costCny + 0.02
         )
 
+        // Demo mode has no synthesized TTS audio -> audioUrl stays null (no fake audio bar!)
         val finalMessage = ChatMessage(
             id = UUID.randomUUID().toString(),
             isFromUser = false,
-            segments = segments,
-            mood = mood,
-            audioUrl = "demo://voice/${UUID.randomUUID()}",
+            segments = outcome.segments,
+            mood = outcome.mood,
+            blush = outcome.blush,
+            audioUrl = null,
             timestamp = BackendApiClient.currentTimeLabel()
         )
         activeHistory().add(finalMessage)
@@ -291,7 +292,7 @@ class LocalDemoEngine {
         emit(
             DemoStreamStep.Completed(
                 message = finalMessage,
-                updatedState = nextState,
+                updatedState = outcome.nextState,
                 updatedUsage = usage
             )
         )

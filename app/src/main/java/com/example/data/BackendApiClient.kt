@@ -3,9 +3,12 @@ package com.example.data
 import com.example.data.model.AppMode
 import com.example.data.model.BootstrapPayload
 import com.example.data.model.ChatMessage
+import com.example.data.model.ChatTurnResponse
+import com.example.data.model.ControlResponse
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.MessageSegment
 import com.example.data.model.PiModelConfig
+import com.example.data.model.PiModelPreset
 import com.example.data.model.PingResult
 import com.example.data.model.SegmentKind
 import com.example.data.model.SseEvent
@@ -33,23 +36,46 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class BackendApiClient {
+class ApiBusinessException(message: String) : IOException(message)
+
+interface CompanionBackendClient {
+    suspend fun ping(baseUrl: String, token: String): PingResult
+    suspend fun bootstrap(baseUrl: String, token: String, mode: AppMode? = null): Result<BootstrapPayload>
+    suspend fun sendChat(
+        baseUrl: String,
+        token: String,
+        text: String,
+        imageB64: String?,
+        tts: Boolean = true
+    ): Result<ChatTurnResponse>
+
+    suspend fun sendControl(
+        baseUrl: String,
+        token: String,
+        payload: JSONObject
+    ): Result<ControlResponse>
+
+    fun openEventStream(baseUrl: String, token: String): Flow<SseEvent>
+    fun buildAvatarUrl(baseUrl: String, token: String, mood: String): String?
+    fun resolveResourceUrl(baseUrl: String, token: String, rawUrl: String?): String?
+}
+
+class BackendApiClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build(),
+    private val sseClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+) : CompanionBackendClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
-
-    private val sseClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS) // Long-lived SSE stream
-        .retryOnConnectionFailure(true)
-        .build()
-
-    suspend fun ping(baseUrl: String, token: String): PingResult = withContext(Dispatchers.IO) {
+    override suspend fun ping(baseUrl: String, token: String): PingResult = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
             ?: return@withContext PingResult(false, 0L, "服务器地址格式无效，请以 http:// 或 https:// 开头")
 
@@ -58,21 +84,28 @@ class BackendApiClient {
         runCatching {
             httpClient.newCall(request).execute().use { response ->
                 val elapsed = System.currentTimeMillis() - startMs
-                if (response.isSuccessful) {
-                    PingResult(true, elapsed, "连接成功 · 延迟 ${elapsed}ms")
-                } else {
-                    PingResult(false, elapsed, "服务器返回 ${response.code}，请检查 Token 是否正确")
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = extractErrorMessage(bodyStr) ?: "服务器返回 ${response.code}，请检查 Token"
+                    return@use PingResult(false, elapsed, errMsg)
                 }
+                if (bodyStr.isNotBlank()) {
+                    val unwrapped = runCatching { unwrapEnvelope(bodyStr) }
+                    unwrapped.exceptionOrNull()?.let { err ->
+                        return@use PingResult(false, elapsed, err.message ?: "服务返回业务错误")
+                    }
+                }
+                PingResult(true, elapsed, "连接成功 · 延迟 ${elapsed}ms")
             }
         }.getOrElse { err ->
             PingResult(false, 0L, "无法连接服务器：${err.localizedMessage ?: "网络超时"}")
         }
     }
 
-    suspend fun bootstrap(
+    override suspend fun bootstrap(
         baseUrl: String,
         token: String,
-        mode: AppMode? = null
+        mode: AppMode?
     ): Result<BootstrapPayload> = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("无效的服务器地址"))
@@ -83,32 +116,27 @@ class BackendApiClient {
             httpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("Bootstrap 请求失败 (${response.code})")
+                    throw ApiBusinessException(
+                        extractErrorMessage(bodyStr) ?: "Bootstrap 请求失败 (${response.code})"
+                    )
                 }
-                parseBootstrap(JSONObject(bodyStr), cleanUrl, token)
+                val data = unwrapEnvelope(bodyStr)
+                parseBootstrapData(data, cleanUrl, token)
             }
         }
     }
 
-    suspend fun sendMessage(
+    override suspend fun sendChat(
         baseUrl: String,
         token: String,
         text: String,
-        imageBase64: String?,
-        mode: AppMode
-    ): Result<ChatMessage?> = withContext(Dispatchers.IO) {
+        imageB64: String?,
+        tts: Boolean
+    ): Result<ChatTurnResponse> = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("无效的服务器地址"))
 
-        val payload = JSONObject().apply {
-            put("text", text)
-            put("message", text)
-            put("mode", mode.wireValue)
-            if (!imageBase64.isNullOrBlank()) {
-                put("image_base64", imageBase64)
-                put("image", imageBase64)
-            }
-        }
+        val payload = buildChatRequestBody(text = text, imageB64 = imageB64, tts = tts)
         val request = buildRequest("$cleanUrl/api/mobile/chat", token)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
@@ -117,31 +145,24 @@ class BackendApiClient {
             httpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("发送失败 (${response.code})")
+                    throw ApiBusinessException(
+                        extractErrorMessage(bodyStr) ?: "对话请求失败 (${response.code})"
+                    )
                 }
-                if (bodyStr.isBlank()) return@use null
-                val json = JSONObject(bodyStr)
-                val msgObj = json.optJSONObject("reply")
-                    ?: json.optJSONObject("message")
-                    ?: if (json.has("segments") || json.has("text") || json.has("content")) json else null
-                msgObj?.let { parseMessage(it, cleanUrl, token) }
+                val data = unwrapEnvelope(bodyStr)
+                parseChatTurnData(data, cleanUrl, token)
             }
         }
     }
 
-    suspend fun sendControl(
+    override suspend fun sendControl(
         baseUrl: String,
         token: String,
-        action: String,
-        params: Map<String, Any>
-    ): Result<BootstrapPayload?> = withContext(Dispatchers.IO) {
+        payload: JSONObject
+    ): Result<ControlResponse> = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("无效的服务器地址"))
 
-        val payload = JSONObject().apply {
-            put("action", action)
-            params.forEach { (k, v) -> put(k, v) }
-        }
         val request = buildRequest("$cleanUrl/api/mobile/control", token)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
@@ -150,20 +171,17 @@ class BackendApiClient {
             httpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IOException("控制指令失败 (${response.code})")
+                    throw ApiBusinessException(
+                        extractErrorMessage(bodyStr) ?: "控制指令失败 (${response.code})"
+                    )
                 }
-                if (bodyStr.isBlank()) return@use null
-                val json = JSONObject(bodyStr)
-                if (json.has("state") || json.has("messages") || json.has("history")) {
-                    parseBootstrap(json, cleanUrl, token)
-                } else {
-                    null
-                }
+                val data = if (bodyStr.isBlank()) JSONObject() else unwrapEnvelope(bodyStr)
+                parseControlData(data, cleanUrl, token)
             }
         }
     }
 
-    fun openEventStream(baseUrl: String, token: String): Flow<SseEvent> = callbackFlow {
+    override fun openEventStream(baseUrl: String, token: String): Flow<SseEvent> = callbackFlow {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
         if (cleanUrl == null) {
             trySend(SseEvent.Disconnected("服务器地址无效"))
@@ -247,21 +265,22 @@ class BackendApiClient {
         }
     }
 
-    fun buildAvatarUrl(baseUrl: String, token: String, mood: String): String? {
+    override fun buildAvatarUrl(baseUrl: String, token: String, mood: String): String? {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl) ?: return null
         val safeMood = URLEncoder.encode(mood.ifBlank { "neutral" }, StandardCharsets.UTF_8.name())
         val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
         return "$cleanUrl/api/mobile/avatar/$safeMood?token=$encodedToken"
     }
 
-    fun resolveResourceUrl(baseUrl: String, token: String, rawUrl: String?): String? {
+    override fun resolveResourceUrl(baseUrl: String, token: String, rawUrl: String?): String? {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isBlank()) return null
-        if (trimmed.startsWith("demo://") || trimmed.startsWith("data:")) return trimmed
+        if (trimmed.startsWith("data:")) return trimmed
         val full = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             trimmed
         } else {
             val cleanBase = baseUrl.trimEnd('/')
+            if (cleanBase.isBlank()) return null
             val path = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
             "$cleanBase$path"
         }
@@ -283,226 +302,557 @@ class BackendApiClient {
             }
     }
 
-    private fun parseSseEvent(
-        eventName: String,
-        rawData: String,
-        baseUrl: String,
-        token: String
-    ): SseEvent? {
-        val json = runCatching { JSONObject(rawData) }.getOrNull()
-        val type = (json?.optString("type").orEmpty().ifBlank { eventName }).lowercase()
-
-        return when (type) {
-            "tool_status", "status" -> {
-                val text = json?.optString("text")
-                    ?.ifBlank { json.optString("status") }
-                    ?.ifBlank { json.optString("message") }
-                    ?: rawData
-                SseEvent.ToolStatus(text)
-            }
-            "reply_chunk", "chunk", "delta" -> {
-                val chunk = json?.optString("chunk")
-                    ?.ifBlank { json.optString("delta") }
-                    ?.ifBlank { json.optString("text") }
-                    ?: rawData
-                val kind = when (json?.optString("kind")?.lowercase()) {
-                    "narration" -> SegmentKind.NARRATION
-                    "speech" -> SegmentKind.SPEECH
-                    else -> null
-                }
-                SseEvent.ReplyChunk(
-                    messageId = json?.optString("id")?.ifBlank { null },
-                    chunk = chunk,
-                    kind = kind,
-                    mood = json?.optString("mood")?.ifBlank { null }
-                )
-            }
-            "wakeup_reply", "wakeup" -> {
-                val msgObj = json?.optJSONObject("message") ?: json ?: return null
-                SseEvent.WakeupReply(parseMessage(msgObj, baseUrl, token, isWakeup = true))
-            }
-            "reply_done", "done", "message_done" -> {
-                val msgObj = json?.optJSONObject("message") ?: json ?: return null
-                SseEvent.MessageDone(parseMessage(msgObj, baseUrl, token))
-            }
-            "state", "state_update" -> {
-                val stateObj = json?.optJSONObject("state") ?: json ?: return null
-                SseEvent.StateUpdate(
-                    state = parseStatusState(stateObj),
-                    mode = json?.optString("mode")?.takeIf { it.isNotBlank() }?.let { AppMode.fromWire(it) },
-                    draftEnabled = if (json?.has("draft") == true) json.optBoolean("draft") else null
-                )
-            }
-            "usage", "usage_update" -> {
-                val usageObj = json?.optJSONObject("usage") ?: json ?: return null
-                SseEvent.UsageUpdate(parseUsage(usageObj))
-            }
-            else -> null
-        }
-    }
-
-    private fun parseBootstrap(json: JSONObject, baseUrl: String, token: String): BootstrapPayload {
-        val mode = AppMode.fromWire(json.optString("mode"))
-        val draftEnabled = json.optBoolean("draft", json.optBoolean("draft_enabled", false))
-        val state = json.optJSONObject("state")?.let { parseStatusState(it) } ?: KikimoraStatusState()
-
-        val piObj = json.optJSONObject("pi_model")
-        val piPresets = mutableListOf<String>()
-        val presetsArr = piObj?.optJSONArray("presets") ?: JSONArray()
-        for (i in 0 until presetsArr.length()) {
-            val item = presetsArr.opt(i)
-            when (item) {
-                is String -> if (item.isNotBlank()) piPresets.add(item)
-                is JSONObject -> {
-                    val name = item.optString("id").ifBlank { item.optString("name") }
-                    if (name.isNotBlank()) piPresets.add(name)
-                }
-            }
-        }
-        val currentPi = piObj?.optString("current")
-            ?.ifBlank { piObj.optString("active") }
-            ?.ifBlank { piPresets.firstOrNull().orEmpty() }
-            ?: "default"
-        val piConfig = PiModelConfig(
-            current = currentPi,
-            presets = if (piPresets.isEmpty()) listOf(currentPi) else piPresets
-        )
-
-        val usage = json.optJSONObject("usage")?.let { parseUsage(it) } ?: UsageSummary(0, 0L, 0.0)
-
-        val rawMessages = json.optJSONArray("messages")
-            ?: json.optJSONArray("history")
-            ?: JSONArray()
-        val messages = mutableListOf<ChatMessage>()
-        for (i in 0 until rawMessages.length()) {
-            rawMessages.optJSONObject(i)?.let { messages.add(parseMessage(it, baseUrl, token)) }
-        }
-
-        return BootstrapPayload(
-            mode = mode,
-            draftEnabled = draftEnabled,
-            state = state,
-            piModel = piConfig,
-            usage = usage,
-            messages = messages
-        )
-    }
-
-    private fun parseStatusState(obj: JSONObject): KikimoraStatusState {
-        val defaults = KikimoraStatusState()
-        val extra = linkedMapOf<String, String>()
-        val knownKeys = setOf(
-            "场景", "scene", "服装", "outfit", "心情", "mood",
-            "身体状态", "body", "physical_state",
-            "正在做的事情", "activity", "doing",
-            "天气", "weather", "物品", "items",
-            "此刻心声", "想法", "thought", "好感度", "affection"
-        )
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            if (key !in knownKeys) {
-                val v = obj.opt(key)?.toString().orEmpty().trim()
-                if (v.isNotBlank() && v != "null") {
-                    extra[key] = v
-                }
-            }
-        }
-
-        val affectionRaw = obj.opt("好感度") ?: obj.opt("affection")
-        val affectionInt = when (affectionRaw) {
-            is Number -> affectionRaw.toInt()
-            is String -> Regex("""\d+""").find(affectionRaw)?.value?.toIntOrNull() ?: defaults.affection
-            else -> defaults.affection
-        }.coerceIn(0, 100)
-
-        return KikimoraStatusState(
-            scene = pickString(obj, listOf("场景", "scene"), defaults.scene),
-            outfit = pickString(obj, listOf("服装", "outfit"), defaults.outfit),
-            mood = pickString(obj, listOf("心情", "mood"), defaults.mood),
-            physicalState = pickString(obj, listOf("身体状态", "body", "physical_state"), defaults.physicalState),
-            activity = pickString(obj, listOf("正在做的事情", "activity", "doing"), defaults.activity),
-            weather = pickString(obj, listOf("天气", "weather"), defaults.weather),
-            items = pickString(obj, listOf("物品", "items"), defaults.items),
-            thought = pickString(obj, listOf("此刻心声", "想法", "内心想法", "thought"), defaults.thought),
-            affection = affectionInt,
-            extraFields = extra
-        )
-    }
-
-    private fun parseUsage(obj: JSONObject): UsageSummary {
-        val calls = obj.optInt("calls", obj.optInt("today_calls", obj.optInt("requests", 0)))
-        val tokens = obj.optLong("tokens", obj.optLong("total_tokens", 0L))
-        val cost = obj.optDouble("cost_cny", obj.optDouble("cost", 0.0))
-        return UsageSummary(
-            calls = calls,
-            tokens = tokens,
-            costCny = if (cost.isNaN()) 0.0 else cost
-        )
-    }
-
-    private fun parseMessage(
-        obj: JSONObject,
-        baseUrl: String,
-        token: String,
-        isWakeup: Boolean = false
-    ): ChatMessage {
-        val role = obj.optString("role").lowercase()
-        val isFromUser = role == "user" || role == "master" || obj.optBoolean("is_user", false)
-        val segments = mutableListOf<MessageSegment>()
-
-        val segArray = obj.optJSONArray("segments") ?: obj.optJSONArray("blocks")
-        if (segArray != null && segArray.length() > 0) {
-            for (i in 0 until segArray.length()) {
-                val segObj = segArray.optJSONObject(i) ?: continue
-                val kindStr = segObj.optString("kind", segObj.optString("type")).lowercase()
-                val segText = segObj.optString("text", segObj.optString("content")).trim()
-                if (segText.isNotEmpty()) {
-                    val kind = if (kindStr == "narration" || kindStr == "action") {
-                        SegmentKind.NARRATION
-                    } else {
-                        SegmentKind.SPEECH
-                    }
-                    segments.add(MessageSegment(kind, segText))
-                }
-            }
-        } else {
-            val rawText = obj.optString("text", obj.optString("content")).trim()
-            if (rawText.isNotEmpty()) {
-                segments.addAll(splitNaturalSegments(rawText, isFromUser))
-            }
-        }
-
-        val audioRaw = obj.optString("audio_url", obj.optString("audioUrl")).ifBlank { null }
-        val imgRaw = obj.optString("image_url", obj.optString("image", obj.optString("image_base64")))
-            .ifBlank { null }
-
-        return ChatMessage(
-            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
-            isFromUser = isFromUser,
-            segments = segments,
-            mood = obj.optString("mood").ifBlank { "neutral" },
-            audioUrl = resolveResourceUrl(baseUrl, token, audioRaw),
-            imageUriOrDataUrl = resolveResourceUrl(baseUrl, token, imgRaw),
-            timestamp = obj.optString("timestamp").ifBlank { currentTimeLabel() },
-            isWakeup = isWakeup || obj.optBoolean("is_wakeup", false)
-        )
-    }
-
-    private fun pickString(obj: JSONObject, keys: List<String>, fallback: String): String {
-        for (key in keys) {
-            val v = obj.optString(key).trim()
-            if (v.isNotBlank() && v != "null") return v
-        }
-        return fallback
-    }
-
     companion object {
+
+        fun buildChatRequestBody(text: String, imageB64: String?, tts: Boolean = true): JSONObject {
+            return JSONObject().apply {
+                put("text", text)
+                put("image_b64", if (imageB64.isNullOrBlank()) JSONObject.NULL else imageB64)
+                put("tts", tts)
+            }
+        }
+
+        fun buildModeControlBody(mode: AppMode): JSONObject = JSONObject().apply {
+            put("op", "mode")
+            put("mode", mode.wireValue)
+        }
+
+        fun buildDraftControlBody(enabled: Boolean): JSONObject = JSONObject().apply {
+            put("op", "draft")
+            put("enabled", enabled)
+        }
+
+        fun buildPiModelControlBody(preset: PiModelPreset): JSONObject = JSONObject().apply {
+            put("op", "pi_model")
+            put("provider", preset.provider)
+            put("model", preset.model)
+            if (!preset.thinking.isNullOrBlank()) {
+                put("thinking", preset.thinking)
+            }
+        }
+
+        fun buildResetControlBody(): JSONObject = JSONObject().apply {
+            put("op", "reset")
+        }
+
+        /**
+         * Unwraps V3 envelope `{"ok": true, "data": {...}, "error": null}`.
+         * When `ok == false`, throws ApiBusinessException carrying `error.message`.
+         */
+        fun unwrapEnvelope(rawBody: String): JSONObject {
+            val trimmed = rawBody.trim()
+            if (trimmed.isEmpty()) return JSONObject()
+            val root = JSONObject(trimmed)
+            if (root.has("ok")) {
+                val ok = root.optBoolean("ok", false)
+                if (!ok) {
+                    val errMsg = extractErrorMessage(root) ?: "服务器返回业务错误"
+                    throw ApiBusinessException(errMsg)
+                }
+                return root.optJSONObject("data") ?: JSONObject()
+            }
+            return root.optJSONObject("data") ?: root
+        }
+
+        fun extractErrorMessage(rawBody: String): String? {
+            return runCatching { extractErrorMessage(JSONObject(rawBody)) }.getOrNull()
+        }
+
+        private fun extractErrorMessage(root: JSONObject): String? {
+            val errObj = root.optJSONObject("error")
+            if (errObj != null) {
+                val msg = errObj.optString("message").ifBlank { errObj.optString("detail") }
+                if (msg.isNotBlank()) return msg
+            }
+            val errStr = root.optString("error").takeIf { it.isNotBlank() && it != "null" }
+            if (errStr != null && !errStr.startsWith("{")) return errStr
+            val msgStr = root.optString("message").takeIf { it.isNotBlank() && it != "null" }
+            return msgStr
+        }
+
+        fun parseBootstrapData(data: JSONObject, baseUrl: String, token: String): BootstrapPayload {
+            val mode = AppMode.fromWire(
+                data.optString("mode").ifBlank { data.optString("bot_mode") }
+            )
+            val draftEnabled = data.optBoolean("draft_enabled", data.optBoolean("draft", false))
+            val state = data.optJSONObject("state")?.let { parseStatusState(it) } ?: KikimoraStatusState()
+            val piModel = parsePiModel(data.optJSONObject("pi_model"))
+            val usage = data.optJSONObject("usage")?.let { parseUsage(it) } ?: UsageSummary()
+            val ttsAvailable = data.optBoolean("tts_available", true)
+
+            val avatars = mutableMapOf<String, String>()
+            data.optJSONObject("avatars")?.let { avObj ->
+                val keys = avObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = avObj.optString(k).trim()
+                    if (v.isNotBlank() && v != "null") {
+                        resolveUrlStatic(baseUrl, token, v)?.let { avatars[k.lowercase()] = it }
+                    }
+                }
+            }
+
+            val rawHistory = data.optJSONArray("history")
+                ?: data.optJSONArray("messages")
+                ?: JSONArray()
+            val messages = mutableListOf<ChatMessage>()
+            for (i in 0 until rawHistory.length()) {
+                rawHistory.optJSONObject(i)?.let {
+                    messages.add(parseMessageObject(it, baseUrl, token))
+                }
+            }
+
+            return BootstrapPayload(
+                mode = mode,
+                draftEnabled = draftEnabled,
+                state = state,
+                piModel = piModel,
+                usage = usage,
+                ttsAvailable = ttsAvailable,
+                avatars = avatars,
+                messages = messages
+            )
+        }
+
+        fun parseChatTurnData(data: JSONObject, baseUrl: String, token: String): ChatTurnResponse {
+            val message = parseAssistantReplyObject(data, baseUrl, token, isWakeup = false)
+            val mode = data.optString("mode").takeIf { it.isNotBlank() && it != "null" }
+                ?.let { AppMode.fromWire(it) }
+            val stateObj = data.optJSONObject("state")
+            val patch = stateObj?.let { jsonObjectToMap(it) } ?: emptyMap()
+            val fullState = if (stateObj != null && stateObj.length() >= 4) {
+                parseStatusState(stateObj)
+            } else {
+                null
+            }
+            return ChatTurnResponse(
+                message = message,
+                mode = mode,
+                statePatch = patch,
+                fullState = fullState
+            )
+        }
+
+        fun parseControlData(data: JSONObject, baseUrl: String, token: String): ControlResponse {
+            val mode = data.optString("mode")
+                .ifBlank { data.optString("bot_mode") }
+                .takeIf { it.isNotBlank() && it != "null" }
+                ?.let { AppMode.fromWire(it) }
+
+            val draftEnabled = when {
+                data.has("draft_enabled") -> data.optBoolean("draft_enabled")
+                data.has("draft") -> data.optBoolean("draft")
+                data.has("enabled") -> data.optBoolean("enabled")
+                else -> null
+            }
+
+            val piModel = data.optJSONObject("pi_model")?.let { parsePiModel(it) }
+
+            val rawHistory = data.optJSONArray("history") ?: data.optJSONArray("messages")
+            val history = rawHistory?.let { arr ->
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { add(parseMessageObject(it, baseUrl, token)) }
+                    }
+                }
+            }
+
+            val state = data.optJSONObject("state")?.let { parseStatusState(it) }
+
+            return ControlResponse(
+                mode = mode,
+                draftEnabled = draftEnabled,
+                piModel = piModel,
+                history = history,
+                state = state,
+                needsBootstrapRefresh = history == null && mode != null
+            )
+        }
+
+        fun parseSseEvent(
+            eventName: String,
+            rawData: String,
+            baseUrl: String,
+            token: String
+        ): SseEvent? {
+            val root = runCatching { JSONObject(rawData) }.getOrNull()
+            // Some SSE payloads wrap payload in `data` or send flat JSON
+            val json = root?.optJSONObject("data") ?: root
+            val type = (root?.optString("type").orEmpty()
+                .ifBlank { json?.optString("type").orEmpty() }
+                .ifBlank { eventName }).lowercase()
+
+            return when (type) {
+                "tool_status", "status" -> {
+                    val label = json?.optString("label")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: json?.optString("text")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: json?.optString("status")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: json?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: rawData
+                    SseEvent.ToolStatus(label)
+                }
+
+                "reply_chunk", "chunk", "delta" -> {
+                    val chunk = json?.optString("chunk")
+                        ?.takeIf { it.isNotEmpty() && it != "null" }
+                        ?: json?.optString("delta")?.takeIf { it.isNotEmpty() && it != "null" }
+                        ?: json?.optString("text")?.takeIf { it.isNotEmpty() && it != "null" }
+                        ?: return null
+                    val kind = when (json?.optString("kind")?.lowercase()) {
+                        "narration" -> SegmentKind.NARRATION
+                        "speech" -> SegmentKind.SPEECH
+                        else -> null
+                    }
+                    SseEvent.ReplyChunk(
+                        messageId = json?.optString("turn_id")?.ifBlank { json.optString("id") }?.ifBlank { null },
+                        chunk = chunk,
+                        kind = kind,
+                        mood = json?.optString("mood")?.ifBlank { null }
+                    )
+                }
+
+                "wakeup_reply", "wakeup" -> {
+                    val msgObj = json?.optJSONObject("message") ?: json ?: return null
+                    SseEvent.WakeupReply(
+                        parseAssistantReplyObject(msgObj, baseUrl, token, isWakeup = true)
+                    )
+                }
+
+                "bot_mode_update", "mode_update" -> {
+                    val modeStr = json?.optString("bot_mode")
+                        ?.ifBlank { json.optString("mode") }
+                        ?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+                    SseEvent.BotModeUpdate(AppMode.fromWire(modeStr))
+                }
+
+                "chat_option_update", "draft_update" -> {
+                    if (json == null) return null
+                    val enabled = when {
+                        json.has("draft_enabled") -> json.optBoolean("draft_enabled")
+                        json.has("draft") -> json.optBoolean("draft")
+                        json.has("enabled") -> json.optBoolean("enabled")
+                        else -> return null
+                    }
+                    SseEvent.ChatOptionUpdate(enabled)
+                }
+
+                "pi_model_update" -> {
+                    if (json == null) return null
+                    val modelObj = json.optJSONObject("pi_model") ?: json
+                    val parsedPresets = modelObj.optJSONArray("presets")?.let { parsePresetsArray(it) }
+                    SseEvent.PiModelUpdate(
+                        provider = modelObj.optString("provider").takeIf { it.isNotBlank() && it != "null" },
+                        model = modelObj.optString("model")
+                            .ifBlank { modelObj.optString("current") }
+                            .takeIf { it.isNotBlank() && it != "null" },
+                        label = modelObj.optString("label").takeIf { it.isNotBlank() && it != "null" },
+                        thinking = modelObj.optString("thinking").takeIf { it.isNotBlank() && it != "null" },
+                        presets = parsedPresets?.takeIf { it.isNotEmpty() }
+                    )
+                }
+
+                "state", "state_update" -> {
+                    if (json == null) return null
+                    val stateObj = json.optJSONObject("state") ?: json
+                    val map = jsonObjectToMap(stateObj).toMutableMap()
+                    // Also capture top-level mood / companion if sent outside nested `state`
+                    if (json !== stateObj) {
+                        listOf("mood", "companion", "outfit", "scene", "activity").forEach { key ->
+                            if (json.has(key) && !map.containsKey(key)) {
+                                map[key] = json.opt(key)
+                            }
+                        }
+                    }
+                    val onlyMoodOrCompanion = map.keys.isNotEmpty() &&
+                        map.keys.all { it.lowercase() in setOf("mood", "companion", "blush") }
+                    SseEvent.PartialStateUpdate(
+                        fields = map,
+                        requiresBootstrapRefresh = onlyMoodOrCompanion
+                    )
+                }
+
+                "usage", "usage_update" -> {
+                    val usageObj = json?.optJSONObject("usage") ?: json ?: return null
+                    SseEvent.UsageUpdate(parseUsage(usageObj))
+                }
+
+                else -> null
+            }
+        }
+
+        fun mergeStatusState(
+            current: KikimoraStatusState,
+            fields: Map<String, Any?>
+        ): KikimoraStatusState {
+            if (fields.isEmpty()) return current
+            var next = current
+            val extra = current.extraFields.toMutableMap()
+
+            // If a nested `companion` JSONObject is present, flatten its keys first
+            val flattened = linkedMapOf<String, Any?>()
+            fields.forEach { (k, v) ->
+                if (k.equals("companion", ignoreCase = true) && v is JSONObject) {
+                    flattened.putAll(jsonObjectToMap(v))
+                } else {
+                    flattened[k] = v
+                }
+            }
+
+            flattened.forEach { (key, rawVal) ->
+                if (rawVal == null || rawVal == JSONObject.NULL) return@forEach
+                val strVal = rawVal.toString().trim()
+                if (strVal.isBlank() || strVal == "null") return@forEach
+
+                when (key) {
+                    "场景", "scene" -> next = next.copy(scene = strVal)
+                    "服装", "outfit" -> next = next.copy(outfit = strVal)
+                    "心情", "mood" -> next = next.copy(mood = strVal)
+                    "身体状态", "body", "physical_state" -> next = next.copy(physicalState = strVal)
+                    "正在做的事情", "activity", "doing" -> next = next.copy(activity = strVal)
+                    "天气", "weather" -> next = next.copy(weather = strVal)
+                    "物品", "items" -> next = next.copy(items = strVal)
+                    "此刻心声", "想法", "内心想法", "thought" -> next = next.copy(thought = strVal)
+                    "好感度", "affection" -> {
+                        val parsedInt = when (rawVal) {
+                            is Number -> rawVal.toInt()
+                            else -> Regex("""\d+""").find(strVal)?.value?.toIntOrNull()
+                        }
+                        if (parsedInt != null) {
+                            next = next.copy(affection = parsedInt.coerceIn(0, 100))
+                        }
+                    }
+                    else -> {
+                        if (key !in setOf("blush", "mode", "bot_mode", "type", "companion")) {
+                            extra[key] = strVal
+                        }
+                    }
+                }
+            }
+
+            return next.copy(extraFields = extra)
+        }
+
+        private fun parsePiModel(piObj: JSONObject?): PiModelConfig {
+            if (piObj == null) return PiModelConfig()
+            val presets = piObj.optJSONArray("presets")?.let { parsePresetsArray(it) }.orEmpty()
+            val currentObj = piObj.optJSONObject("current")
+            val provider = currentObj?.optString("provider")?.ifBlank { null }
+                ?: piObj.optString("provider").ifBlank { null }
+                ?: presets.firstOrNull()?.provider
+                ?: "default"
+            val model = currentObj?.optString("model")?.ifBlank { null }
+                ?: piObj.optString("model").ifBlank { null }
+                ?: piObj.optString("current").takeIf { it.isNotBlank() && !it.startsWith("{") }
+                ?: presets.firstOrNull()?.model
+                ?: "default"
+            val thinking = currentObj?.optString("thinking")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: piObj.optString("thinking").takeIf { it.isNotBlank() && it != "null" }
+                ?: presets.firstOrNull { it.provider == provider && it.model == model }?.thinking
+            val label = currentObj?.optString("label")?.ifBlank { null }
+                ?: piObj.optString("label").ifBlank { null }
+                ?: presets.firstOrNull { it.provider == provider && it.model == model }?.label
+                ?: model
+
+            val effectivePresets = if (presets.isEmpty()) {
+                listOf(PiModelPreset(label = label, provider = provider, model = model, thinking = thinking))
+            } else {
+                presets
+            }
+            return PiModelConfig(
+                currentProvider = provider,
+                currentModel = model,
+                currentLabel = label,
+                currentThinking = thinking,
+                presets = effectivePresets
+            )
+        }
+
+        private fun parsePresetsArray(arr: JSONArray): List<PiModelPreset> {
+            val out = mutableListOf<PiModelPreset>()
+            for (i in 0 until arr.length()) {
+                when (val item = arr.opt(i)) {
+                    is JSONObject -> {
+                        val model = item.optString("model").ifBlank { item.optString("id") }
+                        val provider = item.optString("provider").ifBlank { "default" }
+                        val label = item.optString("label")
+                            .ifBlank { item.optString("name") }
+                            .ifBlank { model }
+                        val thinking = item.optString("thinking")
+                            .takeIf { it.isNotBlank() && it != "null" }
+                        if (model.isNotBlank()) {
+                            out.add(PiModelPreset(label, provider, model, thinking))
+                        }
+                    }
+                    is String -> {
+                        if (item.isNotBlank()) {
+                            out.add(PiModelPreset(label = item, provider = "default", model = item))
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun parseStatusState(obj: JSONObject): KikimoraStatusState {
+            return mergeStatusState(KikimoraStatusState(), jsonObjectToMap(obj))
+        }
+
+        private fun parseUsage(obj: JSONObject): UsageSummary {
+            val calls = obj.optInt("calls", obj.optInt("today_calls", obj.optInt("requests", 0)))
+            val tokens = obj.optLong("tokens", obj.optLong("total_tokens", 0L))
+            val cost = obj.optDouble("cost_cny", obj.optDouble("cost", 0.0))
+            return UsageSummary(
+                calls = calls,
+                tokens = tokens,
+                costCny = if (cost.isNaN()) 0.0 else cost
+            )
+        }
+
+        private fun parseAssistantReplyObject(
+            obj: JSONObject,
+            baseUrl: String,
+            token: String,
+            isWakeup: Boolean
+        ): ChatMessage {
+            val segments = parseSegments(obj, isFromUser = false)
+            val audioRaw = obj.optString("audio_url", obj.optString("audioUrl"))
+                .takeIf { it.isNotBlank() && it != "null" }
+            val avatarRaw = obj.optString("avatar_url", obj.optString("avatarUrl"))
+                .takeIf { it.isNotBlank() && it != "null" }
+            val turnId = obj.optString("turn_id").takeIf { it.isNotBlank() && it != "null" }
+            val msgId = obj.optString("id").takeIf { it.isNotBlank() && it != "null" }
+                ?: turnId
+                ?: UUID.randomUUID().toString()
+            val actions = parseActionSequence(obj.optJSONArray("action_sequence"))
+
+            return ChatMessage(
+                id = msgId,
+                turnId = turnId,
+                isFromUser = false,
+                segments = segments,
+                mood = obj.optString("mood").takeIf { it.isNotBlank() && it != "null" } ?: "neutral",
+                blush = obj.optBoolean("blush", false),
+                avatarUrl = resolveUrlStatic(baseUrl, token, avatarRaw),
+                audioUrl = resolveUrlStatic(baseUrl, token, audioRaw),
+                timestamp = obj.optString("timestamp").takeIf { it.isNotBlank() && it != "null" }
+                    ?: currentTimeLabel(),
+                isWakeup = isWakeup || obj.optBoolean("is_wakeup", false),
+                actionSequence = actions
+            )
+        }
+
+        private fun parseMessageObject(
+            obj: JSONObject,
+            baseUrl: String,
+            token: String
+        ): ChatMessage {
+            val role = obj.optString("role").lowercase()
+            val isFromUser = role == "user" || role == "master" || obj.optBoolean("is_user", false)
+            if (!isFromUser) {
+                return parseAssistantReplyObject(obj, baseUrl, token, isWakeup = obj.optBoolean("is_wakeup", false))
+            }
+
+            val segments = parseSegments(obj, isFromUser = true)
+            val imgRaw = obj.optString("image_url")
+                .ifBlank { obj.optString("image_b64") }
+                .ifBlank { obj.optString("image") }
+                .takeIf { it.isNotBlank() && it != "null" }
+
+            return ChatMessage(
+                id = obj.optString("id").takeIf { it.isNotBlank() && it != "null" }
+                    ?: UUID.randomUUID().toString(),
+                isFromUser = true,
+                segments = segments,
+                imageUriOrDataUrl = resolveUrlStatic(baseUrl, token, imgRaw),
+                timestamp = obj.optString("timestamp").takeIf { it.isNotBlank() && it != "null" }
+                    ?: currentTimeLabel()
+            )
+        }
+
+        private fun parseSegments(obj: JSONObject, isFromUser: Boolean): List<MessageSegment> {
+            val out = mutableListOf<MessageSegment>()
+            val segArr = obj.optJSONArray("segments") ?: obj.optJSONArray("blocks")
+            if (segArr != null && segArr.length() > 0) {
+                for (i in 0 until segArr.length()) {
+                    val segObj = segArr.optJSONObject(i) ?: continue
+                    val kindStr = segObj.optString("kind", segObj.optString("type")).lowercase()
+                    val segText = segObj.optString("text", segObj.optString("content")).trim()
+                    if (segText.isNotEmpty()) {
+                        val kind = if (kindStr == "narration" || kindStr == "action") {
+                            SegmentKind.NARRATION
+                        } else {
+                            SegmentKind.SPEECH
+                        }
+                        out.add(MessageSegment(kind, segText))
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                val replyText = obj.optString("reply_text")
+                    .ifBlank { obj.optString("text") }
+                    .ifBlank { obj.optString("content") }
+                    .trim()
+                if (replyText.isNotEmpty()) {
+                    out.addAll(splitNaturalSegments(replyText, isFromUser))
+                }
+            }
+            return out
+        }
+
+        private fun parseActionSequence(arr: JSONArray?): List<String> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.opt(i)
+                when (item) {
+                    is String -> if (item.isNotBlank()) out.add(item.trim())
+                    is JSONObject -> {
+                        val id = item.optString("action")
+                            .ifBlank { item.optString("id") }
+                            .ifBlank { item.optString("name") }
+                            .trim()
+                        if (id.isNotBlank()) out.add(id)
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+            val map = linkedMapOf<String, Any?>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                map[key] = obj.opt(key)
+            }
+            return map
+        }
+
+        private fun resolveUrlStatic(baseUrl: String, token: String, rawUrl: String?): String? {
+            val trimmed = rawUrl?.trim().orEmpty()
+            if (trimmed.isBlank() || trimmed == "null") return null
+            if (trimmed.startsWith("data:")) return trimmed
+            val full = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                val cleanBase = baseUrl.trimEnd('/')
+                if (cleanBase.isBlank()) return null
+                val path = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+                "$cleanBase$path"
+            }
+            return if (token.isNotBlank() && !full.contains("token=")) {
+                val sep = if (full.contains("?")) "&" else "?"
+                "$full${sep}token=${URLEncoder.encode(token, StandardCharsets.UTF_8.name())}"
+            } else {
+                full
+            }
+        }
+
         fun splitNaturalSegments(rawText: String, isFromUser: Boolean): List<MessageSegment> {
             if (isFromUser) {
                 return listOf(MessageSegment(SegmentKind.SPEECH, rawText))
             }
-            // Splits parenthesized light-novel narration like （轻轻整理围裙） or *narration* from speech
             val regex = Regex("""（([^）]+)）|\(([^)]+)\)|\*([^*]+)\*""")
             val results = mutableListOf<MessageSegment>()
             var lastIdx = 0
