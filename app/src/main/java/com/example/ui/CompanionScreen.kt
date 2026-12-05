@@ -64,10 +64,12 @@ import com.example.ui.components.KikimoraTopBar
 import com.example.ui.components.ObservationNotebookDrawer
 import com.example.ui.components.PetReplyBubble
 import com.example.ui.components.StageScenePickerDialog
+import com.example.ui.components.StageSceneBackdrop
 import com.example.ui.components.StationeryInputDock
 import com.example.ui.components.ToolStatusPill
 import com.example.ui.components.WelcomeStageBackdrop
 import com.example.ui.theme.KikimoraColors
+import com.example.util.AppDiagnostics
 
 @Composable
 fun CompanionScreen(
@@ -82,7 +84,7 @@ fun CompanionScreen(
 
     var inputText by rememberSaveable { mutableStateOf("") }
     var isDrawerOpen by rememberSaveable { mutableStateOf(false) }
-    var isStageFullFocus by rememberSaveable { mutableStateOf(false) }
+    var isStageFullFocus by remember { mutableStateOf(false) }
     var isScenePickerOpen by rememberSaveable { mutableStateOf(false) }
     var replyAtFocusEntry by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -105,6 +107,10 @@ fun CompanionScreen(
     val dragInteractionEnabled = uiState.config.dragInteractionEnabled
     val showFullStage = isStageFullFocus && uiState.isStageExpanded && !dragInteractionEnabled
 
+    LaunchedEffect(showFullStage) {
+        AppDiagnostics.record(if (showFullStage) AppDiagnostics.Event.STAGE_FULL else AppDiagnostics.Event.STAGE_SPLIT)
+    }
+
     LaunchedEffect(uiState.isStageExpanded, dragInteractionEnabled) {
         if (!uiState.isStageExpanded || dragInteractionEnabled) {
             isStageFullFocus = false
@@ -126,6 +132,9 @@ fun CompanionScreen(
         }
     }
 
+    BackHandler(enabled = showFullStage && uiState.lightboxImage == null && !isDrawerOpen) {
+        isStageFullFocus = false
+    }
     BackHandler(enabled = uiState.lightboxImage != null) {
         viewModel.closeLightbox()
     }
@@ -161,7 +170,10 @@ fun CompanionScreen(
                     showDrawerButton = !isExpandedWidth,
                     onToggleStage = viewModel::toggleStageExpanded,
                     onToggleAutoPlay = viewModel::toggleAutoPlayVoice,
-                    onOpenDrawer = { isDrawerOpen = true },
+                    onOpenDrawer = {
+                        isDrawerOpen = true
+                        viewModel.refreshNotebook()
+                    },
                     onOpenSettings = viewModel::openSettings
                 )
 
@@ -224,6 +236,9 @@ fun CompanionScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val viewportHeight = maxHeight
+                    if ((isEmptyChat && !showFullStage) || dragInteractionEnabled) {
+                        StageSceneBackdrop(uiState.stageScene, Modifier.matchParentSize())
+                    }
                     if (isEmptyChat && !showFullStage) {
                         if (dragInteractionEnabled) {
                             WelcomeStageBackdrop(
@@ -264,6 +279,15 @@ fun CompanionScreen(
                                     .fillMaxSize()
                                     .widthIn(max = 640.dp)
                             )
+                            if (uiState.isStageExpanded) {
+                                TextButton(
+                                    onClick = {
+                                        replyAtFocusEntry = uiState.latestPetReply?.id
+                                        isStageFullFocus = true
+                                    },
+                                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                                ) { Text("全屏互动") }
+                            }
                         }
                     } else if (!dragInteractionEnabled) {
                         val splitStageHeight = if (viewportHeight < 480.dp) {
@@ -305,12 +329,7 @@ fun CompanionScreen(
                                             onToggleAudio = viewModel::toggleAudioPlayback
                                         )
                                     }
-                                } else null,
-                                bubbleVisible = showFullStage && (
-                                    uiState.streamingMessage != null ||
-                                        !uiState.toolStatusText.isNullOrBlank() ||
-                                        uiState.latestPetReply?.takeUnless { it.id == replyAtFocusEntry } != null
-                                    )
+                                } else null
                             )
 
                             if (!showFullStage) {
@@ -440,7 +459,7 @@ fun CompanionScreen(
                     },
                     onClearImage = viewModel::clearPendingImage,
                     onSend = {
-                        if (viewModel.sendMessage(inputText)) {
+                        if (viewModel.sendMessage(inputText, syncStageAudio = showFullStage)) {
                             inputText = ""
                             focusManager.clearFocus()
                             keyboard?.hide()
@@ -478,6 +497,9 @@ fun CompanionScreen(
                     onResetPetPosition = viewModel::resetPetPosition,
                     onSelectPiModel = viewModel::selectPiModel,
                     onClearEntertainmentSession = viewModel::clearEntertainmentSession,
+                    onUploadDiagnostic = viewModel::uploadDiagnostic,
+                    isUploadingDiagnostic = uiState.isUploadingDiagnostic,
+                    diagnosticNotice = uiState.diagnosticNotice,
                     onOpenSettings = viewModel::openSettings,
                     modifier = Modifier.width(348.dp)
                 )
@@ -536,6 +558,9 @@ fun CompanionScreen(
                     onResetPetPosition = viewModel::resetPetPosition,
                     onSelectPiModel = viewModel::selectPiModel,
                     onClearEntertainmentSession = viewModel::clearEntertainmentSession,
+                    onUploadDiagnostic = viewModel::uploadDiagnostic,
+                    isUploadingDiagnostic = uiState.isUploadingDiagnostic,
+                    diagnosticNotice = uiState.diagnosticNotice,
                     onOpenSettings = {
                         isDrawerOpen = false
                         viewModel.openSettings()

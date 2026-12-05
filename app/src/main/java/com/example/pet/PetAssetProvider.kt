@@ -48,9 +48,7 @@ class AssetManagerPetAssetProvider(
 
     private data class CachedBitmapEntry(
         val image: ImageBitmap,
-        val bitmap: Bitmap,
-        val sizeKb: Int,
-        val poolable: Boolean
+        val sizeKb: Int
     )
 
     private val manifest = explicitManifest
@@ -59,27 +57,14 @@ class AssetManagerPetAssetProvider(
     private val pinnedFrames = ConcurrentHashMap<PetFrameRef, ImageBitmap>()
     private val inFlightDecodes = ConcurrentHashMap<PetFrameRef, CompletableDeferred<ImageBitmap?>>()
 
-    // Keep evicted 512x768 mutable native buffers in a cooldown ring before inBitmap reuse
-    // so RenderThread / Skia never touches a buffer while a prior frame is still in flight.
-    private val poolLock = Any()
-    private val bitmapPool = mutableMapOf<Pair<Int, Int>, ArrayDeque<Bitmap>>()
-
     @OptIn(ExperimentalCoroutinesApi::class)
     private val decodeDispatcher = Dispatchers.IO.limitedParallelism(2)
 
-    private val bitmapCache = object : LruCache<PetFrameRef, CachedBitmapEntry>(72 * 1024) {
+    // The renderer can still hold frames after eviction. Their pixels must stay immutable.
+    private val bitmapBudgetKb = (Runtime.getRuntime().maxMemory() / (8 * 1024))
+        .coerceIn(12L * 1024, 72L * 1024).toInt()
+    private val bitmapCache = object : LruCache<PetFrameRef, CachedBitmapEntry>(bitmapBudgetKb) {
         override fun sizeOf(key: PetFrameRef, value: CachedBitmapEntry): Int = value.sizeKb
-
-        override fun entryRemoved(
-            evicted: Boolean,
-            key: PetFrameRef,
-            oldValue: CachedBitmapEntry,
-            newValue: CachedBitmapEntry?
-        ) {
-            if (evicted && oldValue.poolable && !pinnedFrames.containsKey(key)) {
-                offerReusableBitmap(oldValue.bitmap)
-            }
-        }
     }
 
     private val defaultCanvas = PetCanvasSpec(width = 2894, height = 4093, anchorX = 0.5f, anchorY = 1.0f)
@@ -329,32 +314,6 @@ class AssetManagerPetAssetProvider(
         }
     }
 
-    private fun offerReusableBitmap(bitmap: Bitmap) {
-        if (bitmap.isRecycled || !bitmap.isMutable || bitmap.config != Bitmap.Config.ARGB_8888) return
-        val key = bitmap.width to bitmap.height
-        synchronized(poolLock) {
-            val queue = bitmapPool.getOrPut(key) { ArrayDeque() }
-            if (queue.size < MAX_POOL_PER_SIZE && !queue.contains(bitmap)) {
-                queue.addLast(bitmap)
-            }
-        }
-    }
-
-    private fun acquireReusableBitmap(width: Int, height: Int): Bitmap? {
-        val key = width to height
-        synchronized(poolLock) {
-            val queue = bitmapPool[key] ?: return null
-            if (queue.size <= POOL_COOLDOWN_COUNT) return null
-            while (queue.size > POOL_COOLDOWN_COUNT) {
-                val candidate = queue.removeFirst()
-                if (!candidate.isRecycled && candidate.isMutable && candidate.config == Bitmap.Config.ARGB_8888) {
-                    return candidate
-                }
-            }
-            return null
-        }
-    }
-
     private fun decodeFrame(frame: PetFrameRef): CachedBitmapEntry? {
         return runCatching {
             val rawBytes = when (frame) {
@@ -381,48 +340,23 @@ class AssetManagerPetAssetProvider(
                 sampleSize *= 2
             }
 
-            val targetWidth = boundsOptions.outWidth / sampleSize
-            val targetHeight = boundsOptions.outHeight / sampleSize
-            val poolable = rawBytes != null && sampleSize == 1 && targetWidth <= 768 && targetHeight <= 768
-
             val decodeOptions = BitmapFactory.Options().apply {
                 inJustDecodeBounds = false
                 inScaled = false
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
-                inMutable = poolable
-                if (poolable) {
-                    inBitmap = acquireReusableBitmap(targetWidth, targetHeight)
-                }
             }
 
-            fun runDecode(opts: BitmapFactory.Options): Bitmap? = if (rawBytes != null) {
-                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+            val bitmap = if (rawBytes != null) {
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
             } else {
                 val resRef = frame as PetFrameRef.DrawableResRef
-                BitmapFactory.decodeResource(context.resources, resRef.resId, opts)
-            }
-
-            val bitmap = try {
-                runDecode(decodeOptions)
-            } catch (_: Throwable) {
-                if (decodeOptions.inBitmap != null) {
-                    decodeOptions.inBitmap = null
-                    decodeOptions.inMutable = poolable
-                    runDecode(decodeOptions)
-                } else {
-                    null
-                }
+                BitmapFactory.decodeResource(context.resources, resRef.resId, decodeOptions)
             } ?: return@runCatching null
 
             val sizeKb = ((bitmap.allocationByteCount.takeIf { it > 0 }
                 ?: (bitmap.width * bitmap.height * 4)) / 1024).coerceAtLeast(1)
-            CachedBitmapEntry(
-                image = bitmap.asImageBitmap(),
-                bitmap = bitmap,
-                sizeKb = sizeKb,
-                poolable = poolable
-            )
+            CachedBitmapEntry(bitmap.asImageBitmap(), sizeKb)
         }.getOrNull()
     }
 
@@ -431,9 +365,6 @@ class AssetManagerPetAssetProvider(
     }.getOrNull()
 
     companion object {
-        private const val POOL_COOLDOWN_COUNT = 6
-        private const val MAX_POOL_PER_SIZE = 12
-
         private fun loadOptionalManifest(context: Context): PetAssetManifest? {
             return runCatching {
                 context.assets.open(PetManifestParser.MANIFEST_ASSET_PATH).bufferedReader().use { reader ->

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ConnectionConfig
+import com.example.data.model.StageOutfit
 import com.example.data.model.StageScene
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,7 @@ class SettingsRepository(private val context: Context) {
         val PET_SCALE = floatPreferencesKey("pet_scale")
         val DRAG_INTERACTION_ENABLED = booleanPreferencesKey("drag_interaction_enabled")
         val STAGE_SCENE = stringPreferencesKey("stage_scene")
+        val STAGE_OUTFIT = stringPreferencesKey("stage_outfit")
     }
 
     val configFlow: Flow<ConnectionConfig> = context.kikimoraDataStore.data.map { prefs ->
@@ -44,7 +46,8 @@ class SettingsRepository(private val context: Context) {
             autoPlayVoice = autoPlay,
             petScale = petScale,
             dragInteractionEnabled = dragEnabled,
-            stageSceneId = stageSceneId
+            stageSceneId = stageSceneId,
+            stageOutfit = StageOutfit.fromId(prefs[Keys.STAGE_OUTFIT])
         )
     }
 
@@ -84,5 +87,9 @@ class SettingsRepository(private val context: Context) {
         context.kikimoraDataStore.edit { prefs ->
             prefs[Keys.STAGE_SCENE] = id
         }
+    }
+
+    suspend fun setStageOutfit(outfit: StageOutfit) {
+        context.kikimoraDataStore.edit { it[Keys.STAGE_OUTFIT] = outfit.id }
     }
 }

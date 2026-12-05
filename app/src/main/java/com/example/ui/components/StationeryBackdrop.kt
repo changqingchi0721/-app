@@ -8,8 +8,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredHeight
-import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,6 +20,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
@@ -88,14 +91,7 @@ private const val STAGE_HERO_FRACTION = 0.91f      // sprite height as a share o
 private const val STAGE_FOOT_INSET = 0.02f         // floor left below her feet (rug / mat)
 private const val STAGE_NEAR_SHOT_HEADROOM = 0.28f // measured: ~12% visible air above the ears
 
-/**
- * The stage as ONE fixed-ratio layer: the scene picture and the sprite (plus its shadow) share the
- * same box, so their relative scale and position never depend on how tall the visible card is.
- *
- * anchorTop = false: full screen, the whole layer shows and her feet rest on the floor.
- * anchorTop = true: the collapsed chat card crops the very same layer into a near shot with
- * 12-15% headroom above the ears and a cut below the knee, instead of shrinking her into the card.
- */
+/** A fixed-ratio composition cropped to a near shot in the split chat card. */
 @Composable
 fun StageViewport(
     scene: StageScene,
@@ -104,25 +100,31 @@ fun StageViewport(
     outfit: StageOutfit,
     petScale: Float,
     modifier: Modifier = Modifier,
-    anchorTop: Boolean = false
+    minimumHeadroom: Dp = 0.dp,
+    showFullBody: Boolean = false
 ) {
     BoxWithConstraints(modifier = modifier.clipToBounds()) {
-        // Width drives the scale; the layer is simply taller (or wider) than the visible card.
-        val layerWidth = maxOf(maxWidth, maxHeight / STAGE_HEIGHT_OVER_WIDTH)
-        val layerHeight = layerWidth * STAGE_HEIGHT_OVER_WIDTH
-        val headroom = maxHeight * STAGE_NEAR_SHOT_HEADROOM
+        if (maxWidth <= 0.dp || maxHeight <= 0.dp) return@BoxWithConstraints
+        val layerWidth = if (showFullBody) maxWidth else maxOf(maxWidth, maxHeight / STAGE_HEIGHT_OVER_WIDTH)
+        val layerHeight = if (showFullBody) maxHeight else layerWidth * STAGE_HEIGHT_OVER_WIDTH
+        val headroom = maxOf(maxHeight * STAGE_NEAR_SHOT_HEADROOM, minimumHeadroom)
+        val rawOffset = if (showFullBody) 0.dp else headroom - layerHeight * 0.10f
         Box(
             modifier = Modifier
-                .align(if (anchorTop) Alignment.TopCenter else Alignment.BottomCenter)
-                // Near shot: drop the whole layer by the headroom so the ear tips clear the card
-                // top instead of being sliced by the rounded corner.
-                .then(if (anchorTop) Modifier.offset(y = headroom) else Modifier)
-                // required* ignores the card's own bounds: the layer must be allowed to overflow
-                // so the card can crop it into a near shot instead of squashing the whole body in.
-                .requiredWidth(layerWidth)
-                .requiredHeight(layerHeight)
+                .align(Alignment.TopCenter)
+                .offset(y = rawOffset.coerceAtMost(0.dp))
+                .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
+                .size(layerWidth, layerHeight)
         ) {
             StageSceneBackdrop(scene = scene, modifier = Modifier.matchParentSize())
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = rawOffset)
+                .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
+                .size(layerWidth, layerHeight)
+        ) {
             InteractivePetOverlay(
                 controller = controller,
                 assetProvider = assetProvider,
@@ -130,9 +132,17 @@ fun StageViewport(
                 petScale = petScale,
                 centerByDefault = true,
                 dragEnabled = false,
-                heroHeightFraction = STAGE_HERO_FRACTION,
-                bottomInsetFraction = STAGE_FOOT_INSET,
-                modifier = Modifier.fillMaxSize()
+                heroHeightFraction = if (showFullBody) (0.94f * petScale).coerceIn(0.65f, 0.94f) else STAGE_HERO_FRACTION,
+                bottomInsetFraction = if (showFullBody) 0.015f else STAGE_FOOT_INSET,
+                modifier = Modifier.fillMaxSize().then(
+                    if (showFullBody) {
+                        Modifier.padding(
+                            start = 8.dp, end = 8.dp,
+                            top = (minimumHeadroom + 6.dp).coerceAtMost(layerHeight * 0.6f),
+                            bottom = minOf(30.dp, layerHeight * 0.12f)
+                        )
+                    } else Modifier
+                )
             )
         }
     }

@@ -9,6 +9,7 @@ import com.example.audio.VoicePlaybackState
 import com.example.audio.VoicePlayer
 import com.example.audio.VoicePlayerManager
 import com.example.data.BackendApiClient
+import com.example.data.ApiBusinessException
 import com.example.data.CompanionBackendClient
 import com.example.data.DemoStreamStep
 import com.example.data.LocalDemoEngine
@@ -20,6 +21,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionConfig
 import com.example.data.model.ConnectionStatus
 import com.example.data.model.KikimoraStatusState
+import com.example.data.model.MobileAudioTurn
 import com.example.data.model.MessageSegment
 import com.example.data.model.PiModelConfig
 import com.example.data.model.PiModelPreset
@@ -33,6 +35,7 @@ import com.example.pet.AssetManagerPetAssetProvider
 import com.example.pet.PetAssetProvider
 import com.example.pet.PetMotionController
 import com.example.pet.PetMotionPhase
+import com.example.util.AppDiagnostics
 import com.example.util.ImageCompressor
 import com.example.util.PreparedImageAttachment
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +70,6 @@ data class CompanionUiState(
     val isSending: Boolean = false,
     val isSwitchingMode: Boolean = false,
     val isStageExpanded: Boolean = true,
-    val manualOutfitOverride: StageOutfit? = null,
     val pendingImage: PreparedImageAttachment? = null,
     val isCompressingImage: Boolean = false,
     val lightboxImage: String? = null,
@@ -75,10 +77,12 @@ data class CompanionUiState(
     val isPinging: Boolean = false,
     val pingResult: PingResult? = null,
     val bannerNotice: String? = null,
+    val isUploadingDiagnostic: Boolean = false,
+    val diagnosticNotice: String? = null,
     val playbackState: VoicePlaybackState = VoicePlaybackState()
 ) {
     val activeOutfit: StageOutfit
-        get() = manualOutfitOverride ?: statusState.inferOutfit(mode)
+        get() = config.stageOutfit
 
     val stageScene: StageScene
         get() = StageScene.fromId(config.stageSceneId)
@@ -115,6 +119,7 @@ class CompanionViewModel(
     private var sseJob: Job? = null
     private var sseConnected: Boolean = false
     private var streamingBuffer = StringBuilder()
+    private var notebookGeneration = 0L
 
     init {
         if (autoInitialize) {
@@ -177,11 +182,37 @@ class CompanionViewModel(
         return apiClient.buildAvatarUrl(state.config.serverUrl, state.config.token, mood)
     }
 
+    fun uploadDiagnostic() {
+        val state = _uiState.value
+        if (state.isUploadingDiagnostic) return
+        val config = state.config
+        if (!state.isUsingRealBackend || config.token.isBlank()) {
+            _uiState.update { it.copy(diagnosticNotice = "请先配对电脑端") }
+            return
+        }
+        _uiState.update { it.copy(isUploadingDiagnostic = true, diagnosticNotice = null) }
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) { AppDiagnostics.report(getApplication()) }
+            val notice = apiClient.uploadDiagnostic(config.serverUrl, config.token, report).fold(
+                onSuccess = { "已上传 · 编号 $it" },
+                onFailure = { error ->
+                    when ((error as? ApiBusinessException)?.httpStatus) {
+                        404 -> "电脑端还未启用报告接口，请更新并重启奇奇莫拉 V3"
+                        401 -> "配对失效，请重新配对后上传"
+                        else -> "上传失败，请检查电脑端连接后重试"
+                    }
+                }
+            )
+            _uiState.update { it.copy(isUploadingDiagnostic = false, diagnosticNotice = notice) }
+        }
+    }
+
     fun onAppResumed() {
         val current = _uiState.value
         if (!current.isUsingRealBackend) return
         viewModelScope.launch {
             syncBootstrap(current.config, current.mode, silent = true)
+            refreshPendingAudio()
             if (!sseConnected || sseJob?.isActive != true) {
                 startSseLoop(current.config)
             }
@@ -209,12 +240,10 @@ class CompanionViewModel(
     }
 
     fun toggleOutfitPreview() {
-        _uiState.update { current ->
-            val next = current.activeOutfit.toggled()
-            val inferred = current.statusState.inferOutfit(current.mode)
-            current.copy(
-                manualOutfitOverride = if (next == inferred) null else next
-            )
+        val outfit = _uiState.value.activeOutfit.toggled()
+        _uiState.update { it.copy(config = it.config.copy(stageOutfit = outfit)) }
+        viewModelScope.launch {
+            settingsRepo.setStageOutfit(outfit)
         }
     }
 
@@ -282,12 +311,45 @@ class CompanionViewModel(
         }
     }
 
-    fun toggleAudioPlayback(messageId: String, audioUrl: String) {
+    fun toggleAudioPlayback(message: ChatMessage) {
+        val config = _uiState.value.config
+        val audio = _uiState.value.messages.firstOrNull { it.id == message.id }?.audioStream ?: message.audioStream
+        if (audio != null) {
+            if (voicePlayer.state.value.activeMessageId == message.id) {
+                voicePlayer.stop()
+            } else {
+                voicePlayer.playStream(message.id, audio, config.token, auto = false)
+                if (!audio.complete) refreshAudioTurn(audio)
+            }
+            return
+        }
+        val audioUrl = message.audioUrl ?: return
         voicePlayer.togglePlay(
-            messageId = messageId,
+            messageId = message.id,
             audioUrl = audioUrl,
-            authToken = _uiState.value.config.token
+            authToken = config.token
         )
+    }
+
+    fun refreshNotebook() {
+        val current = _uiState.value
+        if (!current.isUsingRealBackend) return
+        val generation = notebookGeneration
+        viewModelScope.launch {
+            apiClient.fetchNotebook(current.config.serverUrl, current.config.token).onSuccess { snapshot ->
+                if (notebookGeneration == generation && stillOn(current.config)) updateNotebook(snapshot)
+            }
+        }
+    }
+
+    private fun stillOn(config: ConnectionConfig): Boolean {
+        val current = _uiState.value
+        return current.isUsingRealBackend && current.config.serverUrl == config.serverUrl && current.config.token == config.token
+    }
+
+    private fun updateNotebook(snapshot: KikimoraStatusState) {
+        notebookGeneration++
+        _uiState.update { it.copy(statusState = snapshot) }
     }
 
     fun attachPickedImage(uri: Uri) {
@@ -325,7 +387,7 @@ class CompanionViewModel(
             settingsRepo.saveConnection(nextConfig.serverUrl, nextConfig.token, useDemoMode = false)
             _uiState.update {
                 it.copy(
-                    config = nextConfig,
+                    config = it.config.copy(serverUrl = nextConfig.serverUrl, token = nextConfig.token, useDemoMode = false),
                     isSettingsOpen = false,
                     bannerNotice = "已从配对链接导入服务器配置，正在连接 V3…"
                 )
@@ -355,10 +417,9 @@ class CompanionViewModel(
             settingsRepo.saveConnection(nextConfig.serverUrl, nextConfig.token, effectiveDemo)
             _uiState.update {
                 it.copy(
-                    config = nextConfig,
+                    config = it.config.copy(serverUrl = cleanUrl, token = nextConfig.token, useDemoMode = effectiveDemo),
                     isSettingsOpen = false,
-                    pingResult = null,
-                    manualOutfitOverride = null
+                    pingResult = null
                 )
             }
             if (effectiveDemo) {
@@ -388,7 +449,7 @@ class CompanionViewModel(
         }
     }
 
-    fun sendMessage(rawText: String, overrideImageDataUrl: String? = null): Boolean {
+    fun sendMessage(rawText: String, overrideImageDataUrl: String? = null, syncStageAudio: Boolean = false): Boolean {
         val trimmed = rawText.trim()
         val image = _uiState.value.pendingImage
         val effectiveImageDataUrl = overrideImageDataUrl ?: image?.dataUrl
@@ -423,7 +484,7 @@ class CompanionViewModel(
 
         if (_uiState.value.isUsingRealBackend) {
             // Allow empty text when only an image is sent
-            sendMessageToBackend(text = trimmed, imageB64 = effectiveImageDataUrl)
+            sendMessageToBackend(text = trimmed, imageB64 = effectiveImageDataUrl, syncStageAudio = syncStageAudio)
         } else {
             sendMessageInDemo(userMsg, displayText, hasImage = effectiveImageDataUrl != null)
         }
@@ -455,8 +516,7 @@ class CompanionViewModel(
                             mode = confirmedMode,
                             messages = control.history ?: state.messages,
                             latestPetReply = null,
-                            statusState = control.state ?: state.statusState,
-                            manualOutfitOverride = null
+                            statusState = control.state ?: state.statusState
                         )
                     }
                     if (control.history == null) {
@@ -614,10 +674,11 @@ class CompanionViewModel(
         mode: AppMode?,
         silent: Boolean
     ): Boolean {
+        val generation = notebookGeneration
         val res = apiClient.bootstrap(config.serverUrl, config.token, mode)
         return res.fold(
             onSuccess = { payload ->
-                applyBootstrap(payload, preserveManualOutfit = silent)
+                applyBootstrap(payload, updateNotebook = notebookGeneration == generation, preservePresentation = silent)
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.CONNECTED,
@@ -664,8 +725,11 @@ class CompanionViewModel(
     internal fun handleSseEvent(event: SseEvent) {
         when (event) {
             is SseEvent.Connected -> {
+                val reconnecting = _uiState.value.connectionStatus == ConnectionStatus.RECONNECTING
                 sseConnected = true
                 _uiState.update { it.copy(connectionStatus = ConnectionStatus.CONNECTED) }
+                if (reconnecting) refreshNotebook()
+                refreshPendingAudio()
             }
 
             is SseEvent.ToolStatus -> {
@@ -697,13 +761,11 @@ class CompanionViewModel(
                 maybeAutoPlay(msg)
             }
 
+            is SseEvent.AudioUpdate -> applyAudioTurn(event.audio)
+            is SseEvent.NotebookUpdate -> updateNotebook(event.state)
+
             is SseEvent.BotModeUpdate -> {
-                _uiState.update { state ->
-                    state.copy(
-                        mode = event.mode,
-                        manualOutfitOverride = if (event.mode != state.mode) null else state.manualOutfitOverride
-                    )
-                }
+                _uiState.update { it.copy(mode = event.mode) }
             }
 
             is SseEvent.ChatOptionUpdate -> {
@@ -732,13 +794,10 @@ class CompanionViewModel(
             }
 
             is SseEvent.PartialStateUpdate -> {
-                _uiState.update { state ->
-                    val merged = BackendApiClient.mergeStatusState(state.statusState, event.fields)
-                    state.copy(
-                        statusState = merged
-                    )
+                if (event.fields.isNotEmpty()) {
+                    updateNotebook(BackendApiClient.mergeStatusState(_uiState.value.statusState, event.fields))
                 }
-                val moodVal = event.fields["mood"]?.toString()
+                val moodVal = event.expressionMood ?: event.fields["mood"]?.toString()
                     ?: event.fields["心情"]?.toString()
                     ?: _uiState.value.statusState.mood
                 val blushVal = event.fields["blush"] as? Boolean ?: false
@@ -761,6 +820,38 @@ class CompanionViewModel(
                 }
             }
         }
+    }
+
+    private fun refreshPendingAudio() {
+        _uiState.value.messages.mapNotNull { it.audioStream }.filterNot { it.complete }.forEach(::refreshAudioTurn)
+    }
+
+    private fun refreshAudioTurn(audio: MobileAudioTurn) {
+        val config = _uiState.value.config
+        viewModelScope.launch {
+            apiClient.fetchAudioTurn(config.serverUrl, config.token, audio.turnId)
+                .onSuccess { if (stillOn(config)) applyAudioTurn(it) }
+                .onFailure {
+                    if (it is ApiBusinessException && it.httpStatus == 404 && stillOn(config)) {
+                        val latest = _uiState.value.messages.firstNotNullOfOrNull { msg -> msg.audioStream?.takeIf { it.turnId == audio.turnId } }
+                        if (latest != null) applyAudioTurn(latest.copy(complete = true))
+                    }
+                }
+        }
+    }
+
+    private fun applyAudioTurn(audio: MobileAudioTurn) {
+        val message = _uiState.value.messages.firstOrNull { it.audioStream?.turnId == audio.turnId } ?: return
+        val previous = message.audioStream ?: return
+        if (previous.complete || audio.clips.size < previous.clips.size || audio == previous) return
+        val updated = message.copy(audioStream = audio)
+        _uiState.update { state ->
+            state.copy(
+                messages = state.messages.map { if (it.id == message.id) updated else it },
+                latestPetReply = if (state.latestPetReply?.id == message.id) updated else state.latestPetReply
+            )
+        }
+        voicePlayer.updateStream(message.id, audio)
     }
 
     private fun handleSseChunk(event: SseEvent.ReplyChunk) {
@@ -792,17 +883,21 @@ class CompanionViewModel(
         }
     }
 
-    private fun sendMessageToBackend(text: String, imageB64: String?) {
+    private fun sendMessageToBackend(text: String, imageB64: String?, syncStageAudio: Boolean) {
         val cfg = _uiState.value.config
+        val generation = notebookGeneration
         streamingBuffer.clear()
+        AppDiagnostics.record(AppDiagnostics.Event.CHAT_START)
         viewModelScope.launch {
             apiClient.sendChat(
                 baseUrl = cfg.serverUrl,
                 token = cfg.token,
                 text = text,
                 imageB64 = imageB64,
-                tts = true
+                tts = true,
+                audioTiming = syncStageAudio
             ).onSuccess { turn ->
+                AppDiagnostics.record(AppDiagnostics.Event.REPLY_FINAL)
                 streamingBuffer.clear()
                 val replyMsg = turn.message
                 _uiState.update { state ->
@@ -810,6 +905,7 @@ class CompanionViewModel(
                         it.id == replyMsg.id || (replyMsg.turnId != null && it.turnId == replyMsg.turnId)
                     }
                     val updatedStatus = when {
+                        notebookGeneration != generation -> state.statusState
                         turn.fullState != null -> turn.fullState
                         turn.statePatch.isNotEmpty() -> BackendApiClient.mergeStatusState(state.statusState, turn.statePatch)
                         else -> state.statusState
@@ -827,6 +923,7 @@ class CompanionViewModel(
                 petMotionController.applyReplyExpression(replyMsg.mood, replyMsg.blush)
                 petMotionController.enqueueReplyActions(replyMsg.turnId, replyMsg.actionSequence)
                 maybeAutoPlay(replyMsg)
+                replyMsg.audioStream?.let(::refreshAudioTurn)
             }.onFailure { err ->
                 streamingBuffer.clear()
                 _uiState.update {
@@ -885,25 +982,33 @@ class CompanionViewModel(
     }
 
     private fun maybeAutoPlay(message: ChatMessage) {
+        val config = _uiState.value.config
+        if (!config.autoPlayVoice) return
+        message.audioStream?.let { audio ->
+            voicePlayer.playStream(message.id, audio, config.token, auto = true)
+            return
+        }
         val audio = message.audioUrl ?: return
         if (!VoicePlayerManager.isPlayableAudioUrl(audio)) return
-        if (!_uiState.value.config.autoPlayVoice) return
-        voicePlayer.playAutoOnce(message.id, audio, _uiState.value.config.token)
+        voicePlayer.playAutoOnce(message.id, audio, config.token)
     }
 
-    private fun applyBootstrap(payload: BootstrapPayload, preserveManualOutfit: Boolean = false) {
+    private fun applyBootstrap(payload: BootstrapPayload, updateNotebook: Boolean = true, preservePresentation: Boolean = false) {
+        if (updateNotebook) notebookGeneration++
         _uiState.update {
+            val preserve = preservePresentation && payload.mode == it.mode && (it.isSending || it.messages.any { msg ->
+                msg.audioStream?.let { audio -> !audio.complete || it.playbackState.activeMessageId == msg.id } == true
+            })
             it.copy(
                 mode = payload.mode,
                 draftEnabled = payload.draftEnabled,
-                statusState = payload.state,
+                statusState = if (updateNotebook) payload.state else it.statusState,
                 piModel = payload.piModel,
                 usage = payload.usage,
                 ttsAvailable = payload.ttsAvailable,
                 avatars = payload.avatars,
-                messages = payload.messages,
-                latestPetReply = null,
-                manualOutfitOverride = if (preserveManualOutfit) it.manualOutfitOverride else null
+                messages = if (preserve) it.messages else payload.messages,
+                latestPetReply = if (preserve) it.latestPetReply else null
             )
         }
         petMotionController.applyReplyExpression(payload.state.mood, blush = false)

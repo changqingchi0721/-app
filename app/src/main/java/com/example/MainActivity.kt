@@ -11,6 +11,7 @@ import androidx.activity.viewModels
 import com.example.ui.CompanionScreen
 import com.example.ui.CompanionViewModel
 import com.example.ui.theme.KikimoraTheme
+import com.example.util.AppDiagnostics
 
 class MainActivity : ComponentActivity() {
 
@@ -18,6 +19,8 @@ class MainActivity : ComponentActivity() {
     private var hasPausedOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppDiagnostics.install(applicationContext)
+        AppDiagnostics.record(AppDiagnostics.Event.ACTIVITY_START)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),

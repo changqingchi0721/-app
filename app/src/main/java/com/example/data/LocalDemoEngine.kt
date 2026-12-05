@@ -46,7 +46,7 @@ class LocalDemoEngine {
         weather = "晴朗微风 · 22°C",
         items = "手账本、白瓷红茶杯",
         thought = "主人在外面累不累呀……回来就递上温热的茶吧。",
-        affection = 88
+        affection = 88.0
     )
 
     private var entertainmentState = KikimoraStatusState(
@@ -58,7 +58,7 @@ class LocalDemoEngine {
         weather = "微暖午后 · 23°C",
         items = "草莓牛奶、抱枕、平板电脑",
         thought = "换上轻松的私服果然自在多啦，想和主人一起看点好玩的～",
-        affection = 90
+        affection = 90.0
     )
 
     private val chatHistory = mutableListOf<ChatMessage>()
@@ -151,7 +151,7 @@ class LocalDemoEngine {
                     mood = "欣喜害羞",
                     activity = "珍藏主人刚分享的照片",
                     thought = "主人愿意把看到的风景分享给我，心里暖暖的～",
-                    affection = (current.affection + 2).coerceAtMost(100)
+                    affection = (current.affection + 2).coerceAtMost(100.0)
                 )
             )
 
@@ -176,7 +176,7 @@ class LocalDemoEngine {
                     physicalState = "微微歪头 · 尾巴轻晃",
                     activity = "穿着私服陪主人放松聊天",
                     thought = "主人喜欢看我穿私服的样子吗？",
-                    affection = (current.affection + 2).coerceAtMost(100)
+                    affection = (current.affection + 2).coerceAtMost(100.0)
                 )
             )
 
@@ -201,7 +201,7 @@ class LocalDemoEngine {
                     physicalState = "精神饱满 · 站姿端庄",
                     activity = "端着茶盘侍奉主人",
                     thought = "果然穿上女仆装就会自然进入贴身照顾主人的状态呢。",
-                    affection = (current.affection + 1).coerceAtMost(100)
+                    affection = (current.affection + 1).coerceAtMost(100.0)
                 )
             )
 
@@ -223,7 +223,7 @@ class LocalDemoEngine {
                     mood = "温柔心疼",
                     activity = "端来温热红茶陪伴主人休息",
                     thought = "希望能让主人在我身边彻底卸下疲惫呀。",
-                    affection = (current.affection + 2).coerceAtMost(100)
+                    affection = (current.affection + 2).coerceAtMost(100.0)
                 )
             )
 
@@ -246,7 +246,7 @@ class LocalDemoEngine {
                         mood = if (currentMode == AppMode.ENTERTAINMENT) "轻松开心" else "温柔专注",
                         activity = "专心陪主人聊天",
                         thought = "只要能和主人说话，时间就变得软绵绵的呢。",
-                        affection = (current.affection + 1).coerceAtMost(100)
+                        affection = (current.affection + 1).coerceAtMost(100.0)
                     )
                 )
             }

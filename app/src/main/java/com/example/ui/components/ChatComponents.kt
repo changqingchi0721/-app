@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -26,11 +25,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -70,9 +71,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -331,8 +332,7 @@ fun CollapsibleStageShowcase(
     onToggleOutfitPreview: () -> Unit,
     onToggleFullFocus: () -> Unit,
     onCollapse: () -> Unit,
-    replyBubble: (@Composable () -> Unit)? = null,
-    bubbleVisible: Boolean = replyBubble != null
+    replyBubble: (@Composable () -> Unit)? = null
 ) {
     val colors = KikimoraColors.current
     AnimatedVisibility(
@@ -354,7 +354,7 @@ fun CollapsibleStageShowcase(
                     }
                 )
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(stageHeightDp)
@@ -362,13 +362,17 @@ fun CollapsibleStageShowcase(
                     // what turns the same composition into a near shot in the chat card.
                     .clip(if (isFullFocus) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp))
             ) {
+                val typingNearShot = isFullFocus && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                val controlsHeight = minOf(36.dp, maxHeight * 0.14f)
+                val bubbleHeight = minOf(116.dp, maxHeight * if (typingNearShot) 0.22f else 0.27f)
                 StageViewport(
                     scene = scene,
                     controller = controller,
                     assetProvider = assetProvider,
                     outfit = outfit,
                     petScale = petScale,
-                    anchorTop = !isFullFocus,
+                    minimumHeadroom = if (isFullFocus) controlsHeight + bubbleHeight + if (typingNearShot) 10.dp else 0.dp else 0.dp,
+                    showFullBody = isFullFocus && !typingNearShot,
                     modifier = Modifier.matchParentSize()
                 )
                 BoxWithConstraints(
@@ -376,57 +380,16 @@ fun CollapsibleStageShowcase(
                         .fillMaxSize()
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                val isCompactStage = maxHeight < 480.dp
-                val controlsHeight = minOf(36.dp, maxHeight * 0.14f)
-                val bubbleHeight = minOf(118.dp, maxHeight * 0.24f)
-                val bubbleMaxWidth = minOf(320.dp, (maxWidth - 24.dp).coerceAtLeast(200.dp))
-                if (isFullFocus && isCompactStage) {
-                    // Keyboard-up compact viewport: the reply bubble gets its own lane above the
-                    // sprite so the head, ears and face are never covered. The lane keeps a fixed
-                    // height (a long segment scrolls inside the bubble) and animates in and out,
-                    // so the sprite slides instead of jumping when a reply arrives. The bubble is
-                    // always measured with a bounded height because it contains a scrollable body.
-                    val laneHeight = (maxHeight * 0.36f).coerceIn(88.dp, 150.dp)
-                    val animatedLaneHeight by animateDpAsState(
-                        targetValue = if (bubbleVisible) laneHeight else 0.dp,
-                        animationSpec = spring(stiffness = 420f),
-                        label = "compact_bubble_lane"
-                    )
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.height(controlsHeight))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(animatedLaneHeight)
-                                .padding(bottom = 4.dp)
-                                .clipToBounds(),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            Box(modifier = Modifier.widthIn(max = bubbleMaxWidth)) {
-                                replyBubble?.invoke()
-                            }
-                        }
-                        Spacer(modifier = Modifier.fillMaxWidth().weight(1f))
-                    }
-                } else {
-                    // Reserve a lane above the sprite even between replies, so it never moves
-                    // when the bubble appears and no part of its click/animation area is covered.
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (isFullFocus) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(controlsHeight + bubbleHeight)
-                                    .padding(top = controlsHeight, bottom = 6.dp)
-                                    .clipToBounds(),
-                                contentAlignment = Alignment.BottomCenter
-                            ) {
-                                Box(modifier = Modifier.widthIn(max = bubbleMaxWidth)) {
-                                    replyBubble?.invoke()
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.fillMaxWidth().weight(1f))
+                if (isFullFocus) {
+                    val bubbleMaxWidth = minOf(320.dp, maxWidth)
+                    Box(
+                        modifier = Modifier.align(Alignment.TopCenter)
+                            .padding(top = controlsHeight)
+                            .widthIn(max = bubbleMaxWidth)
+                            .heightIn(max = bubbleHeight),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        replyBubble?.invoke()
                     }
                 }
 
@@ -699,7 +662,7 @@ fun ChatMessageItem(
     outfit: StageOutfit,
     avatarUrl: String?,
     playbackState: VoicePlaybackState,
-    onToggleAudio: (String, String) -> Unit,
+    onToggleAudio: (ChatMessage) -> Unit,
     onImageClick: (String) -> Unit
 ) {
     if (message.isFromUser) {
@@ -791,11 +754,11 @@ private fun KikimoraTurnBlock(
     outfit: StageOutfit,
     avatarUrl: String?,
     playbackState: VoicePlaybackState,
-    onToggleAudio: (String, String) -> Unit
+    onToggleAudio: (ChatMessage) -> Unit
 ) {
     val colors = KikimoraColors.current
     val lastSpeechIndex = message.segments.indexOfLast { it.kind == SegmentKind.SPEECH }
-    val hasPlayableAudio = VoicePlayerManager.isPlayableAudioUrl(message.audioUrl)
+    val hasPlayableAudio = message.audioStream?.let { message.canPlayAudio } ?: VoicePlayerManager.isPlayableAudioUrl(message.audioUrl)
 
     Column(
         modifier = Modifier
@@ -912,7 +875,6 @@ private fun KikimoraTurnBlock(
                             }
 
                             if (attachAudioHere) {
-                                val audioUrl = message.audioUrl!!
                                 val isThisActive = playbackState.activeMessageId == message.id
                                 val isPlaying = isThisActive && playbackState.isPlaying
                                 val isPreparing = isThisActive && playbackState.isPreparing
@@ -930,7 +892,7 @@ private fun KikimoraTurnBlock(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onToggleAudio(message.id, audioUrl) }
+                                        .clickable { onToggleAudio(message) }
                                         .testTag("audio_play_bar_${message.id}")
                                 ) {
                                     Row(

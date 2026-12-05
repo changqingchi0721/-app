@@ -15,6 +15,8 @@ import com.example.data.model.ChatTurnResponse
 import com.example.data.model.ConnectionConfig
 import com.example.data.model.ControlResponse
 import com.example.data.model.KikimoraStatusState
+import com.example.data.model.MobileAudioClip
+import com.example.data.model.MobileAudioTurn
 import com.example.data.model.PiModelConfig
 import com.example.data.model.PiModelPreset
 import com.example.data.model.PingResult
@@ -25,6 +27,8 @@ import com.example.data.model.StageScene
 import com.example.data.model.UsageSummary
 import com.example.pet.AssetManagerPetAssetProvider
 import com.example.ui.CompanionViewModel
+import com.example.ui.components.replyBubblePages
+import com.example.ui.components.voicedPageAt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -116,6 +120,10 @@ class V3ProtocolAndViewModelTest {
     @Test
     fun `chat request body uses image_b64 and tts true and permits empty text with image`() {
         val textOnly = BackendApiClient.buildChatRequestBody("早安", null, tts = true)
+        assertFalse(textOnly.has("audio_timing"))
+        assertTrue(textOnly.getBoolean("audio_stream"))
+        val timed = BackendApiClient.buildChatRequestBody("早安", null, audioTiming = true)
+        assertTrue(timed.getBoolean("audio_timing"))
         assertEquals("早安", textOnly.getString("text"))
         assertTrue(textOnly.isNull("image_b64"))
         assertTrue(textOnly.getBoolean("tts"))
@@ -184,7 +192,7 @@ class V3ProtocolAndViewModelTest {
         assertTrue(payload.ttsAvailable)
         assertEquals("https://v3.example.com/api/mobile/avatar/smile?token=tok123", payload.avatars["smile"])
         assertEquals("阳台", payload.state.scene)
-        assertEquals(92, payload.state.affection)
+        assertEquals(92.0, payload.state.affection, 0.01)
         assertEquals(2, payload.piModel.presets.size)
         assertEquals("Gemini Pro", payload.piModel.displayLabel)
         assertEquals("medium", payload.piModel.currentThinking)
@@ -280,7 +288,7 @@ class V3ProtocolAndViewModelTest {
         // Manual replay still works even after turning auto-play off
         vm.setAutoPlayVoice(false)
         advanceUntilIdle()
-        vm.toggleAudioPlayback(assistantMsg.id, assistantMsg.audioUrl!!)
+        vm.toggleAudioPlayback(assistantMsg)
         assertEquals(1, fakePlayer.manualToggleCalls.size)
 
         // Wakeup reply enters stream independently and does NOT auto-play while autoPlayVoice is false
@@ -388,7 +396,7 @@ class V3ProtocolAndViewModelTest {
     }
 
     @Test
-    fun `manual outfit override persists across replies state patches and silent resume until mode switch`() = runTest {
+    fun `outfit changes only on tap and persists across replies reconnects and mode switches`() = runTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val fakeBackend = FakeV3Backend()
         val vm = CompanionViewModel(
@@ -436,7 +444,112 @@ class V3ProtocolAndViewModelTest {
         )
         advanceUntilIdle()
         assertEquals(AppMode.ENTERTAINMENT, vm.uiState.value.mode)
-        assertNull(vm.uiState.value.manualOutfitOverride)
+        assertEquals(StageOutfit.CASUAL, vm.uiState.value.activeOutfit)
+        vm.retryBackendConnection()
+        advanceUntilIdle()
+        assertEquals(StageOutfit.CASUAL, vm.uiState.value.activeOutfit)
+
+        vm.toggleOutfitPreview()
+        advanceUntilIdle()
+        fakeBackend.emitSse(SseEvent.PartialStateUpdate(mapOf("服装" to "白裙和黑外套")))
+        advanceUntilIdle()
+        assertEquals(StageOutfit.MAID, vm.uiState.value.activeOutfit)
+    }
+
+    @Test
+    fun `reply bubble chooses spoken pages from actual audio cuts and retains narration`() {
+        val obj = JSONObject("""{
+            "audio_url":"/api/mobile/audio/sample.wav",
+            "segments":[
+                {"kind":"narration","text":"她抬起头。"},
+                {"kind":"speech","text":"早上好。","audio_start_ms":0},
+                {"kind":"narration","text":"她把茶杯推近。"},
+                {"kind":"speech","text":"喝茶吧。","audio_start_ms":3175},
+                {"kind":"narration","text":"她笑了一下。"}
+            ]
+        }""")
+        val segments = BackendApiClient.parseChatTurnData(obj, "https://example.com", "").message.segments
+        val pages = replyBubblePages(segments, hasAudio = true)
+        assertEquals(segments, pages.flatMap { it.segments })
+        assertEquals(listOf("她把茶杯推近。", "喝茶吧。"), pages[1].segments.map { it.text })
+        assertEquals(0, voicedPageAt(pages, 3174, 5000))
+        assertEquals(1, voicedPageAt(pages, 3175, 5000))
+        assertEquals(1, voicedPageAt(pages, 3175, 0))
+        assertEquals(1, voicedPageAt(pages, 4990, 5000))
+        assertNull(pages.last().voice)
+
+        val withoutTimes = replyBubblePages(segments.map { it.copy(audioStartMs = null) }, hasAudio = true)
+        assertEquals(1, voicedPageAt(withoutTimes, 2500, 5000))
+        assertEquals(5, replyBubblePages(segments, hasAudio = false).size)
+    }
+
+    @Test
+    fun `progressive audio retains final text and recovers its ordered snapshot on reconnect`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val backend = FakeV3Backend()
+        val player = FakeVoicePlayer()
+        val vm = CompanionViewModel(app, backend, player, AssetManagerPetAssetProvider(app), autoInitialize = false)
+        val config = ConnectionConfig("https://v3.example.com", "", useDemoMode = false)
+        val turn = BackendApiClient.parseChatTurnData(JSONObject("""{
+            "turn_id":"ent_test_1","reply_text":"她端出茶。早上好。","segments":[
+                {"kind":"narration","text":"她端出茶。"},{"kind":"speech","text":"早上好。"},
+                {"kind":"speech","text":"尝尝吧。"}
+            ],"audio_stream":{"turn_id":"ent_test_1","segment_indices":[1,2],"clips":[],"complete":false}
+        }"""), config.serverUrl, "")
+        vm.configureForTest(config)
+        advanceUntilIdle()
+        backend.nextChatDeferred = CompletableDeferred(Result.success(turn))
+        assertTrue(vm.sendMessage("测试分段"))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isSending)
+        assertEquals("尝尝吧。", vm.uiState.value.latestPetReply?.segments?.last()?.text)
+        assertEquals(0, player.startedStreams.single().clips.size)
+
+        val event = BackendApiClient.parseSseEvent("mobile_audio_update", """{
+            "turn_id":"ent_test_1","segment_indices":[1,2],"clips":[
+                {"segment_index":1,"audio_url":"/api/mobile/audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ogg"}
+            ],"complete":false
+        }""", config.serverUrl, "") as SseEvent.AudioUpdate
+        vm.handleSseEvent(event)
+        assertEquals(listOf(1), player.streamUpdates.single().clips.map { it.segmentIndex })
+        val complete = event.audio.copy(clips = event.audio.clips + MobileAudioClip(2, "https://v3.example.com/sample.ogg"), complete = true)
+        backend.recoveredAudio = complete
+        vm.handleSseEvent(SseEvent.Disconnected("模拟断线"))
+        vm.handleSseEvent(SseEvent.Connected)
+        advanceUntilIdle()
+        vm.handleSseEvent(event)
+        assertEquals(complete, vm.uiState.value.latestPetReply?.audioStream)
+        assertEquals(listOf(1, 2), player.streamUpdates.last().clips.map { it.segmentIndex })
+    }
+
+    @Test
+    fun `notebook keeps plot values distinct from desktop runtime and refreshes on reconnect`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val backend = FakeV3Backend()
+        val vm = CompanionViewModel(app, backend, FakeVoicePlayer(), AssetManagerPetAssetProvider(app), autoInitialize = false)
+        val config = ConnectionConfig("https://v3.example.com", "", useDemoMode = false)
+        vm.configureForTest(config)
+        advanceUntilIdle()
+        val event = BackendApiClient.parseSseEvent("mobile_notebook_update", """{"state":{
+            "场景":"厨房","心情":"放松","服装":"白裙","天气":"","物品":["茶杯","手账"],"好感度":81.5,
+            "时间":"2026-12-05 11:00:00+08:00","备注":"合成测试"
+        }}""", config.serverUrl, "")!!
+        vm.handleSseEvent(event)
+        assertEquals("茶杯、手账", vm.uiState.value.statusState.items)
+        assertEquals(81.5, vm.uiState.value.statusState.affection, 0.01)
+        assertEquals("—", vm.uiState.value.statusState.gridEntries().toMap()["天气"])
+        assertEquals(StageOutfit.MAID, vm.uiState.value.activeOutfit)
+        vm.handleSseEvent(BackendApiClient.parseSseEvent("state_update", """{
+            "mood":"curious","companion":{"scene":"auto","detected_scene":"desktop"}
+        }""", config.serverUrl, "")!!)
+        assertEquals("厨房", vm.uiState.value.statusState.scene)
+        assertEquals("放松", vm.uiState.value.statusState.mood)
+        backend.notebook = vm.uiState.value.statusState.copy(scene = "玄关", items = "无")
+        vm.handleSseEvent(SseEvent.Disconnected("模拟断线"))
+        vm.handleSseEvent(SseEvent.Connected)
+        advanceUntilIdle()
+        assertEquals("玄关", vm.uiState.value.statusState.scene)
+        assertEquals("无", vm.uiState.value.statusState.items)
     }
 
     @Test
@@ -524,6 +637,8 @@ class V3ProtocolAndViewModelTest {
         val sseEvents = MutableSharedFlow<SseEvent>(extraBufferCapacity = 32)
         var nextChatDeferred: CompletableDeferred<Result<ChatTurnResponse>>? = null
         var controlResult: Result<ControlResponse> = Result.success(ControlResponse())
+        var recoveredAudio: MobileAudioTurn? = null
+        var notebook: KikimoraStatusState? = null
 
         suspend fun emitSse(event: SseEvent) {
             sseEvents.emit(event)
@@ -551,7 +666,8 @@ class V3ProtocolAndViewModelTest {
             token: String,
             text: String,
             imageB64: String?,
-            tts: Boolean
+            tts: Boolean,
+            audioTiming: Boolean
         ): Result<ChatTurnResponse> {
             return nextChatDeferred?.await()
                 ?: Result.failure(ApiBusinessException("No stub reply configured"))
@@ -565,6 +681,12 @@ class V3ProtocolAndViewModelTest {
 
         override fun openEventStream(baseUrl: String, token: String): Flow<SseEvent> = sseEvents
 
+        override suspend fun fetchAudioTurn(baseUrl: String, token: String, turnId: String): Result<MobileAudioTurn> =
+            recoveredAudio?.let { Result.success(it) } ?: Result.failure(ApiBusinessException("No audio snapshot"))
+
+        override suspend fun fetchNotebook(baseUrl: String, token: String): Result<KikimoraStatusState> =
+            notebook?.let { Result.success(it) } ?: Result.failure(ApiBusinessException("No notebook snapshot"))
+
         override fun buildAvatarUrl(baseUrl: String, token: String, mood: String): String =
             "$baseUrl/api/mobile/avatar/$mood?token=$token"
 
@@ -576,6 +698,8 @@ class V3ProtocolAndViewModelTest {
         override val state: StateFlow<VoicePlaybackState> = _state.asStateFlow()
         val autoPlayCalls = mutableListOf<Pair<String, String>>()
         val manualToggleCalls = mutableListOf<Pair<String, String>>()
+        val startedStreams = mutableListOf<MobileAudioTurn>()
+        val streamUpdates = mutableListOf<MobileAudioTurn>()
         private val seenAuto = mutableSetOf<String>()
 
         override fun togglePlay(messageId: String, audioUrl: String, authToken: String) {
@@ -594,5 +718,12 @@ class V3ProtocolAndViewModelTest {
 
         override fun stop() = Unit
         override fun release() = Unit
+        override fun playStream(messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean) {
+            startedStreams.add(audio)
+        }
+
+        override fun updateStream(messageId: String, audio: MobileAudioTurn) {
+            streamUpdates.add(audio)
+        }
     }
 }

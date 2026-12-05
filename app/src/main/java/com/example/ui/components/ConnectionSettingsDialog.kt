@@ -102,7 +102,7 @@ fun ConnectionSettingsDialog(
                             color = colors.warmBrownTitle
                         )
                         Text(
-                            text = "对接电脑端 Cloudflare Tunnel 或开启本地演示",
+                            text = "连接同一 Wi‑Fi 上的电脑，或使用电脑生成的外网 HTTPS 地址。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.narrationText
                         )
@@ -133,7 +133,7 @@ fun ConnectionSettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "复制电脑终端打印的 #url=...&token=... 链接后，可一键导入：",
+                            text = "电脑生成配对链接后，复制到手机剪贴板即可导入。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkText
                         )
@@ -199,7 +199,7 @@ fun ConnectionSettingsDialog(
                         if (it.isNotBlank()) useDemoMode = false
                     },
                     label = { Text("服务器地址 (Server URL)") },
-                    placeholder = { Text("https://xxxx.trycloudflare.com") },
+                    placeholder = { Text("http://电脑IP:18783 或 https://…") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,

@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import com.example.data.model.MobileAudioTurn
+import com.example.util.AppDiagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +24,8 @@ data class VoicePlaybackState(
     val isPreparing: Boolean = false,
     val progress: Float = 0f,
     val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val segmentIndex: Int? = null,
     val durationLabel: String = "",
     val failedMessageId: String? = null,
     val errorMessage: String? = null
@@ -32,6 +36,8 @@ interface VoicePlayer {
     fun togglePlay(messageId: String, audioUrl: String, authToken: String = "")
     fun play(messageId: String, audioUrl: String, authToken: String = "")
     fun playAutoOnce(messageId: String, audioUrl: String, authToken: String = "")
+    fun playStream(messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean)
+    fun updateStream(messageId: String, audio: MobileAudioTurn)
     fun stop()
     fun release()
 }
@@ -47,6 +53,8 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
     private val autoPlayedMessageIds = mutableSetOf<String>()
+    private data class StreamPlayback(val messageId: String, val authToken: String, var audio: MobileAudioTurn, var nextClip: Int = 0)
+    private var stream: StreamPlayback? = null
 
     private val _state = MutableStateFlow(VoicePlaybackState())
     override val state: StateFlow<VoicePlaybackState> = _state.asStateFlow()
@@ -69,20 +77,54 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     override fun play(messageId: String, audioUrl: String, authToken: String) {
         if (!isPlayableAudioUrl(audioUrl)) return
+        stream = null
+        prepareClip(messageId, audioUrl, authToken)
+    }
+
+    override fun playStream(messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean) {
+        if (auto && !autoPlayedMessageIds.add(messageId)) return
         releasePlayerInternal()
+        stream = StreamPlayback(messageId, authToken, audio)
+        _state.value = VoicePlaybackState(activeMessageId = messageId)
+        advanceStream()
+    }
+
+    override fun updateStream(messageId: String, audio: MobileAudioTurn) {
+        val current = stream?.takeIf { it.messageId == messageId && it.audio.turnId == audio.turnId } ?: return
+        current.audio = audio
+        if (mediaPlayer == null) advanceStream()
+    }
+
+    private fun advanceStream() {
+        val current = stream ?: return
+        val clip = current.audio.clips.getOrNull(current.nextClip)
+        if (clip != null) {
+            current.nextClip++
+            prepareClip(current.messageId, clip.url, current.authToken, clip.segmentIndex)
+        } else if (current.audio.complete) {
+            if (current.nextClip == 0) fail(current.messageId, "本轮没有可播放的语音") else stop()
+        } else {
+            _state.value = _state.value.copy(isPlaying = false, isPreparing = true, durationLabel = "等待语音…")
+        }
+    }
+
+    private fun prepareClip(messageId: String, audioUrl: String, authToken: String, segmentIndex: Int? = null) {
+        releasePlayerInternal()
+        val previousSegment = _state.value.segmentIndex.takeIf { _state.value.activeMessageId == messageId }
 
         _state.value = VoicePlaybackState(
             activeMessageId = messageId,
             isPlaying = false,
             isPreparing = true,
             progress = 0f,
+            segmentIndex = previousSegment,
             durationLabel = "加载中…",
             failedMessageId = null,
             errorMessage = null
         )
 
         runCatching {
-            val player = MediaPlayer().apply {
+            MediaPlayer().also { mediaPlayer = it }.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -96,49 +138,60 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                 }
                 setDataSource(context, Uri.parse(audioUrl), headers)
                 setOnPreparedListener { mp ->
-                    mp.start()
-                    val totalMs = mp.duration.coerceAtLeast(1)
+                    if (mediaPlayer !== mp) return@setOnPreparedListener
+                    val totalMs = runCatching {
+                        mp.start()
+                        mp.duration.coerceAtLeast(0)
+                    }.getOrElse { error ->
+                        if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
+                        fail(messageId, "语音启动失败，点按重试")
+                        return@setOnPreparedListener
+                    }
+                    if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_PLAYING)
                     _state.value = VoicePlaybackState(
                         activeMessageId = messageId,
                         isPlaying = true,
                         isPreparing = false,
                         progress = 0f,
                         durationMs = totalMs.toLong(),
-                        durationLabel = formatSeconds(totalMs)
+                        segmentIndex = segmentIndex,
+                        durationLabel = if (totalMs > 0) formatSeconds(totalMs) else ""
                     )
                     startRealProgressTicker(messageId, mp)
                 }
-                setOnCompletionListener {
+                setOnCompletionListener { mp ->
+                    if (mediaPlayer !== mp) return@setOnCompletionListener
                     releasePlayerInternal()
-                    _state.value = VoicePlaybackState()
+                    if (stream == null) stop() else advanceStream()
                 }
-                setOnErrorListener { _, what, extra ->
-                    releasePlayerInternal()
-                    _state.value = VoicePlaybackState(
-                        failedMessageId = messageId,
-                        errorMessage = "语音播放失败 ($what/$extra)，点按重试"
-                    )
+                setOnErrorListener { mp, what, extra ->
+                    if (mediaPlayer === mp) {
+                        if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED)
+                        fail(messageId, "语音播放失败 ($what/$extra)，点按重试")
+                    }
                     true
                 }
                 prepareAsync()
             }
-            mediaPlayer = player
-        }.onFailure { err ->
-            releasePlayerInternal()
-            _state.value = VoicePlaybackState(
-                failedMessageId = messageId,
-                errorMessage = "无法加载语音：${err.localizedMessage ?: "点按重试"}"
-            )
+        }.onFailure { error ->
+            if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
+            fail(messageId, "无法加载语音，点按重试")
         }
     }
 
+    private fun fail(messageId: String, message: String) {
+        stop()
+        _state.value = VoicePlaybackState(failedMessageId = messageId, errorMessage = message)
+    }
+
     override fun stop() {
+        stream = null
         releasePlayerInternal()
         _state.value = VoicePlaybackState()
     }
 
     override fun release() {
-        releasePlayerInternal()
+        stop()
         autoPlayedMessageIds.clear()
         scope.cancel()
     }
@@ -146,31 +199,25 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
     private fun releasePlayerInternal() {
         tickerJob?.cancel()
         tickerJob = null
-        mediaPlayer?.let { mp ->
-            runCatching {
-                if (mp.isPlaying) mp.stop()
-                mp.reset()
-                mp.release()
-            }
-        }
+        val player = mediaPlayer
         mediaPlayer = null
+        if (player != null) runCatching { player.release() }
     }
 
     private fun startRealProgressTicker(messageId: String, player: MediaPlayer) {
         tickerJob?.cancel()
         tickerJob = scope.launch {
-            while (isActive) {
-                val playing = runCatching { player.isPlaying }.getOrDefault(false)
-                if (!playing) break
-                val pos = runCatching { player.currentPosition }.getOrDefault(0)
-                val dur = runCatching { player.duration }.getOrDefault(1).coerceAtLeast(1)
+            while (isActive && mediaPlayer === player) {
+                val pos = runCatching { player.currentPosition }.getOrNull() ?: break
+                val dur = runCatching { player.duration }.getOrDefault(0).coerceAtLeast(0)
                 _state.value = _state.value.copy(
                     activeMessageId = messageId,
                     isPlaying = true,
                     isPreparing = false,
-                    progress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                    progress = if (dur > 0) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f,
                     durationMs = dur.toLong(),
-                    durationLabel = formatSeconds((dur - pos).coerceAtLeast(0))
+                    positionMs = pos.toLong().coerceAtLeast(0),
+                    durationLabel = if (dur > 0) formatSeconds((dur - pos).coerceAtLeast(0)) else ""
                 )
                 delay(80L)
             }

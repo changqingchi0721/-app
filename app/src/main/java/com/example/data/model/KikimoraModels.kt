@@ -39,7 +39,17 @@ enum class SegmentKind {
 
 data class MessageSegment(
     val kind: SegmentKind,
-    val text: String
+    val text: String,
+    val audioStartMs: Long? = null
+)
+
+data class MobileAudioClip(val segmentIndex: Int, val url: String)
+
+data class MobileAudioTurn(
+    val turnId: String,
+    val segmentIndices: List<Int>,
+    val clips: List<MobileAudioClip>,
+    val complete: Boolean
 )
 
 data class ChatMessage(
@@ -55,8 +65,12 @@ data class ChatMessage(
     val timestamp: String = "",
     val isWakeup: Boolean = false,
     val isStreaming: Boolean = false,
-    val actionSequence: List<String> = emptyList()
-)
+    val actionSequence: List<String> = emptyList(),
+    val audioStream: MobileAudioTurn? = null
+) {
+    val canPlayAudio: Boolean
+        get() = !audioUrl.isNullOrBlank() || audioStream?.let { !it.complete || it.clips.isNotEmpty() } == true
+}
 
 data class KikimoraStatusState(
     val scene: String = "暖阳客厅",
@@ -67,7 +81,7 @@ data class KikimoraStatusState(
     val weather: String = "晴朗微风 · 22°C",
     val items: String = "银色茶盘、手账本",
     val thought: String = "主人今天在外面累不累呢…",
-    val affection: Int = 86,
+    val affection: Double = 86.0,
     val extraFields: Map<String, String> = emptyMap()
 ) {
     fun inferOutfit(mode: AppMode): StageOutfit {
@@ -87,15 +101,17 @@ data class KikimoraStatusState(
             "身体状态" to physicalState,
             "正在做的事情" to activity,
             "天气" to weather,
-            "物品" to items,
-            "此刻心声" to thought
+            "物品" to items
         )
+        if (thought.isNotBlank()) {
+            base.add("此刻心声" to thought)
+        }
         extraFields.forEach { (key, value) ->
             if (value.isNotBlank() && base.none { it.first == key } && key != "好感度") {
                 base.add(key to value)
             }
         }
-        return base
+        return base.map { (label, value) -> label to value.ifBlank { "—" } }
     }
 }
 
@@ -139,7 +155,8 @@ data class ConnectionConfig(
     val autoPlayVoice: Boolean = true,
     val petScale: Float = 1.0f,
     val dragInteractionEnabled: Boolean = false,
-    val stageSceneId: String = StageScene.BEDROOM.id
+    val stageSceneId: String = StageScene.BEDROOM.id,
+    val stageOutfit: StageOutfit = StageOutfit.MAID
 )
 
 enum class ConnectionStatus {
@@ -198,6 +215,9 @@ sealed interface SseEvent {
         val message: ChatMessage
     ) : SseEvent
 
+    data class AudioUpdate(val audio: MobileAudioTurn) : SseEvent
+    data class NotebookUpdate(val state: KikimoraStatusState) : SseEvent
+
     data class BotModeUpdate(val mode: AppMode) : SseEvent
     data class ChatOptionUpdate(val draftEnabled: Boolean) : SseEvent
     data class PiModelUpdate(
@@ -209,7 +229,8 @@ sealed interface SseEvent {
     ) : SseEvent
 
     data class PartialStateUpdate(
-        val fields: Map<String, Any?>
+        val fields: Map<String, Any?>,
+        val expressionMood: String? = null
     ) : SseEvent
 
     data class UsageUpdate(val usage: UsageSummary) : SseEvent

@@ -7,6 +7,8 @@ import com.example.data.model.ChatTurnResponse
 import com.example.data.model.ControlResponse
 import com.example.data.model.KikimoraStatusState
 import com.example.data.model.MessageSegment
+import com.example.data.model.MobileAudioClip
+import com.example.data.model.MobileAudioTurn
 import com.example.data.model.PiModelConfig
 import com.example.data.model.PiModelPreset
 import com.example.data.model.PingResult
@@ -14,12 +16,18 @@ import com.example.data.model.SegmentKind
 import com.example.data.model.SseEvent
 import com.example.data.model.UsageSummary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,8 +43,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
-class ApiBusinessException(message: String) : IOException(message)
+class ApiBusinessException(message: String, val httpStatus: Int? = null) : IOException(message)
 
 interface CompanionBackendClient {
     suspend fun ping(baseUrl: String, token: String): PingResult
@@ -46,7 +55,8 @@ interface CompanionBackendClient {
         token: String,
         text: String,
         imageB64: String?,
-        tts: Boolean = true
+        tts: Boolean = true,
+        audioTiming: Boolean = false
     ): Result<ChatTurnResponse>
 
     suspend fun sendControl(
@@ -55,7 +65,12 @@ interface CompanionBackendClient {
         payload: JSONObject
     ): Result<ControlResponse>
 
+    suspend fun uploadDiagnostic(baseUrl: String, token: String, payload: JSONObject): Result<String> =
+        Result.failure(UnsupportedOperationException())
+
     fun openEventStream(baseUrl: String, token: String): Flow<SseEvent>
+    suspend fun fetchAudioTurn(baseUrl: String, token: String, turnId: String): Result<MobileAudioTurn>
+    suspend fun fetchNotebook(baseUrl: String, token: String): Result<KikimoraStatusState>
     fun buildAvatarUrl(baseUrl: String, token: String, mood: String): String?
     fun resolveResourceUrl(baseUrl: String, token: String, rawUrl: String?): String?
 }
@@ -68,12 +83,33 @@ class BackendApiClient(
         .build(),
     private val sseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 ) : CompanionBackendClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun fetchAudioTurn(baseUrl: String, token: String, turnId: String): Result<MobileAudioTurn> =
+        getMobileData(baseUrl, token, "audio-turn?id=${URLEncoder.encode(turnId, "UTF-8")}")
+            .mapCatching { parseAudioTurn(it, baseUrl) ?: throw ApiBusinessException("语音状态无效") }
+
+    override suspend fun fetchNotebook(baseUrl: String, token: String): Result<KikimoraStatusState> =
+        getMobileData(baseUrl, token, "notebook").map(::parseStatusState)
+
+    private suspend fun getMobileData(baseUrl: String, token: String, route: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = PairingLinkParser.normalizeServerUrl(baseUrl) ?: throw IOException("服务器地址无效")
+            val request = buildRequest("$url/api/mobile/$route", token).get().build()
+            val call = httpClient.newCall(request)
+            call.timeout().timeout(8, TimeUnit.SECONDS)
+            call.execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw ApiBusinessException(extractErrorMessage(body) ?: "获取失败 (${response.code})", response.code)
+                unwrapEnvelope(body)
+            }
+        }
+    }
 
     override suspend fun ping(baseUrl: String, token: String): PingResult = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
@@ -131,12 +167,13 @@ class BackendApiClient(
         token: String,
         text: String,
         imageB64: String?,
-        tts: Boolean
+        tts: Boolean,
+        audioTiming: Boolean
     ): Result<ChatTurnResponse> = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("无效的服务器地址"))
 
-        val payload = buildChatRequestBody(text = text, imageB64 = imageB64, tts = tts)
+        val payload = buildChatRequestBody(text = text, imageB64 = imageB64, tts = tts, audioTiming = audioTiming)
         val request = buildRequest("$cleanUrl/api/mobile/chat", token)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
@@ -154,6 +191,24 @@ class BackendApiClient(
             }
         }
     }
+
+    override suspend fun uploadDiagnostic(baseUrl: String, token: String, payload: JSONObject): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = PairingLinkParser.normalizeServerUrl(baseUrl) ?: throw IOException("服务器地址无效")
+                val request = buildRequest("$url/api/mobile/diagnostics", token)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+                val call = httpClient.newCall(request)
+                call.timeout().timeout(10, TimeUnit.SECONDS)
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw ApiBusinessException("诊断报告上传失败", response.code)
+                    val id = unwrapEnvelope(response.body?.string().orEmpty()).optString("report_id")
+                    if (!id.matches(Regex("[a-f0-9]{12}"))) throw IOException("诊断报告回执无效")
+                    id
+                }
+            }
+        }
 
     override suspend fun sendControl(
         baseUrl: String,
@@ -181,17 +236,18 @@ class BackendApiClient(
         }
     }
 
-    override fun openEventStream(baseUrl: String, token: String): Flow<SseEvent> = callbackFlow {
-        val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
-        if (cleanUrl == null) {
-            trySend(SseEvent.Disconnected("服务器地址无效"))
-            close()
-            return@callbackFlow
+    override fun openEventStream(baseUrl: String, token: String): Flow<SseEvent> {
+        val url = PairingLinkParser.normalizeServerUrl(baseUrl)
+            ?: return flow { emit(SseEvent.Disconnected("服务器地址无效")) }
+        return if (url.toHttpUrlOrNull()?.host.orEmpty().endsWith(".trycloudflare.com", ignoreCase = true)) {
+            openPolledEvents(url, token)
+        } else {
+            openSse(url, token)
         }
+    }
 
-        val encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8.name())
-        val sseUrl = "$cleanUrl/api/mobile/events?token=$encodedToken"
-        val request = buildRequest(sseUrl, token)
+    private fun openSse(cleanUrl: String, token: String): Flow<SseEvent> = callbackFlow {
+        val request = buildRequest("$cleanUrl/api/mobile/events", token)
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
             .get()
@@ -265,6 +321,43 @@ class BackendApiClient(
         }
     }
 
+    private fun openPolledEvents(url: String, token: String): Flow<SseEvent> = flow {
+        var cursor = ""
+        while (currentCoroutineContext().isActive) {
+            val request = buildRequest("$url/api/mobile/events-poll?cursor=${URLEncoder.encode(cursor, "UTF-8")}", token)
+                .get()
+                .build()
+            val data = pollResponse(request)
+            if (cursor.isEmpty()) emit(SseEvent.Connected)
+            cursor = data.getString("cursor")
+            val events = data.getJSONArray("events")
+            for (index in 0 until events.length()) {
+                val event = events.getJSONObject(index)
+                parseSseEvent(event.getString("event"), event.getJSONObject("data").toString(), url, token)?.let { emit(it) }
+            }
+        }
+    }.catch { emit(SseEvent.Disconnected("远程事件连接中断")) }
+
+    private suspend fun pollResponse(request: Request): JSONObject = suspendCancellableCoroutine { continuation ->
+        val call = httpClient.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw IOException("远程事件请求失败 (${it.code})")
+                        unwrapEnvelope(it.body?.string().orEmpty())
+                    }
+                }
+                continuation.resumeWith(result)
+            }
+        })
+    }
+
     override fun buildAvatarUrl(baseUrl: String, token: String, mood: String): String? {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl) ?: return null
         val safeMood = URLEncoder.encode(mood.ifBlank { "neutral" }, StandardCharsets.UTF_8.name())
@@ -304,11 +397,16 @@ class BackendApiClient(
 
     companion object {
 
-        fun buildChatRequestBody(text: String, imageB64: String?, tts: Boolean = true): JSONObject {
+        fun buildChatRequestBody(text: String, imageB64: String?, tts: Boolean = true, audioTiming: Boolean = false): JSONObject {
             return JSONObject().apply {
                 put("text", text)
                 put("image_b64", if (imageB64.isNullOrBlank()) JSONObject.NULL else imageB64)
                 put("tts", tts)
+                if (tts) {
+                    put("audio_stream", true)
+                    put("early_tts", true)
+                }
+                if (tts && audioTiming) put("audio_timing", true)
             }
         }
 
@@ -520,6 +618,9 @@ class BackendApiClient(
                     )
                 }
 
+                "mobile_audio_update" -> json?.let { parseAudioTurn(it, baseUrl) }?.let { SseEvent.AudioUpdate(it) }
+                "mobile_notebook_update" -> json?.optJSONObject("state")?.let { SseEvent.NotebookUpdate(parseStatusState(it)) }
+
                 "bot_mode_update", "mode_update" -> {
                     val modeStr = json?.optString("bot_mode")
                         ?.ifBlank { json.optString("mode") }
@@ -556,16 +657,11 @@ class BackendApiClient(
                 "state", "state_update" -> {
                     if (json == null) return null
                     val stateObj = json.optJSONObject("state") ?: json
-                    val map = jsonObjectToMap(stateObj).toMutableMap()
-                    // Also capture top-level mood / companion if sent outside nested `state`
-                    if (json !== stateObj) {
-                        listOf("mood", "companion", "outfit", "scene", "activity").forEach { key ->
-                            if (json.has(key) && !map.containsKey(key)) {
-                                map[key] = json.opt(key)
-                            }
-                        }
+                    val runtime = json.has("companion")
+                    val fields = jsonObjectToMap(stateObj).filterKeys { key ->
+                        key != "companion" && !(runtime && json === stateObj && key == "mood")
                     }
-                    SseEvent.PartialStateUpdate(fields = map)
+                    SseEvent.PartialStateUpdate(fields, json.optString("mood").ifBlank { null })
                 }
 
                 "usage", "usage_update" -> {
@@ -597,8 +693,9 @@ class BackendApiClient(
 
             flattened.forEach { (key, rawVal) ->
                 if (rawVal == null || rawVal == JSONObject.NULL) return@forEach
-                val strVal = rawVal.toString().trim()
-                if (strVal.isBlank() || strVal == "null") return@forEach
+                val strVal = if (rawVal is JSONArray) {
+                    (0 until rawVal.length()).mapNotNull { rawVal.optString(it).takeIf(String::isNotBlank) }.joinToString("、")
+                } else rawVal.toString().trim()
 
                 when (key) {
                     "场景", "scene" -> next = next.copy(scene = strVal)
@@ -607,15 +704,15 @@ class BackendApiClient(
                     "身体状态", "body", "physical_state" -> next = next.copy(physicalState = strVal)
                     "正在做的事情", "activity", "doing" -> next = next.copy(activity = strVal)
                     "天气", "weather" -> next = next.copy(weather = strVal)
-                    "物品", "items" -> next = next.copy(items = strVal)
+                    "物品", "items" -> next = next.copy(items = strVal.ifBlank { "无" })
                     "此刻心声", "想法", "内心想法", "thought" -> next = next.copy(thought = strVal)
                     "好感度", "affection" -> {
-                        val parsedInt = when (rawVal) {
-                            is Number -> rawVal.toInt()
-                            else -> Regex("""\d+""").find(strVal)?.value?.toIntOrNull()
+                        val value = when (rawVal) {
+                            is Number -> rawVal.toDouble()
+                            else -> Regex("""\d+(?:\.\d+)?""").find(strVal)?.value?.toDoubleOrNull()
                         }
-                        if (parsedInt != null) {
-                            next = next.copy(affection = parsedInt.coerceIn(0, 100))
+                        if (value != null && value.isFinite()) {
+                            next = next.copy(affection = value.coerceIn(0.0, 100.0))
                         }
                     }
                     else -> {
@@ -691,7 +788,11 @@ class BackendApiClient(
         }
 
         private fun parseStatusState(obj: JSONObject): KikimoraStatusState {
-            return mergeStatusState(KikimoraStatusState(), jsonObjectToMap(obj))
+            val empty = KikimoraStatusState(
+                scene = "", outfit = "", mood = "", physicalState = "", activity = "",
+                weather = "", items = "无", thought = "", affection = 80.0
+            )
+            return mergeStatusState(empty, jsonObjectToMap(obj))
         }
 
         private fun parseUsage(obj: JSONObject): UsageSummary {
@@ -734,8 +835,27 @@ class BackendApiClient(
                 timestamp = obj.optString("timestamp").takeIf { it.isNotBlank() && it != "null" }
                     ?: currentTimeLabel(),
                 isWakeup = isWakeup || obj.optBoolean("is_wakeup", false),
-                actionSequence = actions
+                actionSequence = actions,
+                audioStream = obj.optJSONObject("audio_stream")?.let { parseAudioTurn(it, baseUrl) }
             )
+        }
+
+        private fun parseAudioTurn(obj: JSONObject, baseUrl: String): MobileAudioTurn? {
+            val turnId = obj.optString("turn_id").takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,80}")) } ?: return null
+            val expected = obj.optJSONArray("segment_indices") ?: return null
+            val indices = (0 until expected.length()).map { expected.optInt(it, -1) }.filter { it >= 0 }.distinct().sorted()
+            val rawClips = obj.optJSONArray("clips") ?: return null
+            val clips = buildList {
+                for (i in 0 until rawClips.length()) {
+                    val entry = rawClips.optJSONObject(i) ?: continue
+                    val index = entry.optInt("segment_index", -1)
+                    val path = entry.optString("audio_url")
+                    if (index in indices && path.matches(Regex("/api/mobile/audio/[a-f0-9]{32}\\.(wav|ogg)"))) {
+                        add(MobileAudioClip(index, baseUrl.trimEnd('/') + path))
+                    }
+                }
+            }.distinctBy { it.url }.sortedBy { it.segmentIndex }
+            return MobileAudioTurn(turnId, indices, clips, obj.optBoolean("complete"))
         }
 
         private fun parseMessageObject(
@@ -780,7 +900,8 @@ class BackendApiClient(
                         } else {
                             SegmentKind.SPEECH
                         }
-                        out.add(MessageSegment(kind, segText))
+                        val startMs = segObj.optLong("audio_start_ms", -1L).takeIf { it >= 0L }
+                        out.add(MessageSegment(kind, segText, startMs))
                     }
                 }
             }

@@ -106,6 +106,9 @@ fun ObservationNotebookDrawer(
     onSelectPiModel: (PiModelPreset) -> Unit,
     onClearEntertainmentSession: () -> Unit,
     onOpenSettings: () -> Unit,
+    onUploadDiagnostic: () -> Unit,
+    isUploadingDiagnostic: Boolean,
+    diagnosticNotice: String?,
     modifier: Modifier = Modifier
 ) {
     val colors = KikimoraColors.current
@@ -113,7 +116,7 @@ fun ObservationNotebookDrawer(
     var modelDropdownExpanded by remember { mutableStateOf(false) }
 
     val animatedAffection by animateFloatAsState(
-        targetValue = (statusState.affection / 100f).coerceIn(0f, 1f),
+        targetValue = (statusState.affection.toFloat() / 100f).coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 450),
         label = "affection_progress"
     )
@@ -158,6 +161,16 @@ fun ObservationNotebookDrawer(
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.narrationText
                         )
+                        TextButton(
+                            onClick = onUploadDiagnostic,
+                            enabled = !isUploadingDiagnostic,
+                            modifier = Modifier.testTag("upload_diagnostic_button")
+                        ) {
+                            Text(if (isUploadingDiagnostic) "正在上传…" else "上传诊断报告")
+                        }
+                        diagnosticNotice?.let { notice ->
+                            Text(notice, style = MaterialTheme.typography.labelSmall, color = colors.narrationText)
+                        }
                     }
                     if (showCloseButton) {
                         IconButton(
@@ -366,7 +379,7 @@ fun ObservationNotebookDrawer(
                                         )
                                     }
                                     Text(
-                                        text = "${statusState.affection} / 100",
+                                        text = "${statusState.affection.toString().removeSuffix(".0")} / 100",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = colors.sakuraDeep
                                     )
