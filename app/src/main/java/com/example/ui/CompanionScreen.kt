@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ConnectionStatus
 import com.example.ui.components.ChatMessageItem
+import com.example.ui.components.AppUpdateAction
 import com.example.ui.components.CollapsibleStageShowcase
 import com.example.ui.components.ConnectionSettingsDialog
 import com.example.ui.components.ImageLightboxOverlay
@@ -323,10 +324,10 @@ fun CompanionScreen(
                                     {
                                         PetReplyBubble(
                                             reply = uiState.latestPetReply?.takeUnless { it.id == replyAtFocusEntry },
-                                            preview = uiState.streamingMessage,
+                                            waitingForReply = uiState.isSending,
                                             workStatus = uiState.toolStatusText,
                                             playbackState = uiState.playbackState,
-                                            onToggleAudio = viewModel::toggleAudioPlayback
+                                            onToggleAudio = { viewModel.toggleAudioPlayback(it, syncStageAudio = true) }
                                         )
                                     }
                                 } else null
@@ -500,6 +501,7 @@ fun CompanionScreen(
                     onUploadDiagnostic = viewModel::uploadDiagnostic,
                     isUploadingDiagnostic = uiState.isUploadingDiagnostic,
                     diagnosticNotice = uiState.diagnosticNotice,
+                    updateAction = { AppUpdateAction(uiState.config.serverUrl, uiState.config.token) },
                     onOpenSettings = viewModel::openSettings,
                     modifier = Modifier.width(348.dp)
                 )
@@ -561,6 +563,7 @@ fun CompanionScreen(
                     onUploadDiagnostic = viewModel::uploadDiagnostic,
                     isUploadingDiagnostic = uiState.isUploadingDiagnostic,
                     diagnosticNotice = uiState.diagnosticNotice,
+                    updateAction = { AppUpdateAction(uiState.config.serverUrl, uiState.config.token) },
                     onOpenSettings = {
                         isDrawerOpen = false
                         viewModel.openSettings()

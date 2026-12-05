@@ -41,7 +41,10 @@ data class MessageSegment(
     val kind: SegmentKind,
     val text: String,
     val audioStartMs: Long? = null
-)
+) {
+    val readingDurationMs: Long
+        get() = (1800L + text.codePointCount(0, text.length) * 90L).coerceIn(2600L, 7200L)
+}
 
 data class MobileAudioClip(val segmentIndex: Int, val url: String)
 

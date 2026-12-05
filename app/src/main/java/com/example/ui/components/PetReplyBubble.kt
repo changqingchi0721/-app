@@ -57,24 +57,20 @@ import com.example.ui.theme.KikimoraColors
 import kotlinx.coroutines.delay
 
 internal data class ReplyBubblePage(
-    val segments: List<MessageSegment>, val voice: MessageSegment? = null, val voiceIndex: Int? = null
+    val segments: List<MessageSegment>, val voice: MessageSegment? = null
 )
 
-internal fun replyBubblePages(segments: List<MessageSegment>, hasAudio: Boolean, queued: List<Int>? = null): List<ReplyBubblePage> {
+internal fun replyBubblePages(segments: List<MessageSegment>, hasAudio: Boolean): List<ReplyBubblePage> {
     if (!hasAudio) return segments.map { ReplyBubblePage(listOf(it)) }
     val hasTiming = segments.any { it.audioStartMs != null }
     val allReadAloud = segments.none { it.kind == SegmentKind.SPEECH }
     val pending = mutableListOf<MessageSegment>()
     return buildList {
-        for ((index, segment) in segments.withIndex()) {
+        for (segment in segments) {
             pending.add(segment)
-            val voiced = when {
-                queued != null -> index in queued
-                hasTiming -> segment.audioStartMs != null
-                else -> allReadAloud || segment.kind == SegmentKind.SPEECH
-            }
+            val voiced = if (hasTiming) segment.audioStartMs != null else allReadAloud || segment.kind == SegmentKind.SPEECH
             if (voiced) {
-                add(ReplyBubblePage(pending.toList(), voice = segment, voiceIndex = index))
+                add(ReplyBubblePage(pending.toList(), voice = segment))
                 pending.clear()
             }
         }
@@ -102,60 +98,47 @@ internal fun voicedPageAt(pages: List<ReplyBubblePage>, positionMs: Long, durati
 @Composable
 fun PetReplyBubble(
     reply: ChatMessage?,
-    preview: ChatMessage?,
+    waitingForReply: Boolean,
     workStatus: String?,
     playbackState: VoicePlaybackState,
     onToggleAudio: (ChatMessage) -> Unit
 ) {
-    val message = preview ?: reply
-    if (message == null && workStatus.isNullOrBlank()) return
+    val finalReply = reply?.takeUnless { waitingForReply }
+    if (finalReply == null && !waitingForReply && workStatus.isNullOrBlank()) return
 
     val colors = KikimoraColors.current
     val replyStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp)
-    val finalReply = reply?.takeIf { preview == null }
     var dismissed by remember(finalReply?.id) { mutableStateOf(false) }
     if (dismissed && finalReply != null) return
 
-    key(message?.id) {
+    key(finalReply?.id) {
         val scrollState = rememberScrollState()
-        val segments = message?.segments.orEmpty()
+        val segments = finalReply?.segments.orEmpty()
         val audio = finalReply?.audioStream
-        val queued = remember(audio) {
-            audio?.let {
-                val ready = it.clips.map { clip -> clip.segmentIndex }.distinct()
-                val newest = ready.lastOrNull() ?: -1
-                if (it.complete) ready else ready + it.segmentIndices.filter { index -> index > newest }
-            }
+        val hasCombinedAudio = audio == null && finalReply?.canPlayAudio == true
+        val pages = remember(segments, hasCombinedAudio) {
+            replyBubblePages(segments, hasCombinedAudio)
         }
-        val hasAudio = finalReply?.canPlayAudio == true
-        val pages = remember(segments, hasAudio, queued) { replyBubblePages(segments, hasAudio, queued) }
-        var activePage by remember(finalReply?.id) { mutableIntStateOf(0) }
+        var activePage by remember { mutableIntStateOf(0) }
         val sameAudio = finalReply != null && playbackState.activeMessageId == finalReply.id
         val preparing = sameAudio && playbackState.isPreparing
         val playing = sameAudio && playbackState.isPlaying
         val audioActive = preparing || playing
         val initialPreparation = preparing && playbackState.segmentIndex == null
         val hideSpeechDuringPrepare = initialPreparation && audio == null
-        val voicePage = if (playing) {
-            val index = playbackState.segmentIndex
-            if (index == null) voicedPageAt(pages, playbackState.positionMs, playbackState.durationMs)
-            else pages.indexOfFirst { it.voiceIndex == index }.takeIf { it >= 0 }
-        } else null
+        val voicePage = when {
+            audioActive && audio != null -> playbackState.segmentIndex
+            playing -> voicedPageAt(pages, playbackState.positionMs, playbackState.durationMs)
+            else -> null
+        }
         val currentIndex = (voicePage ?: if (initialPreparation) 0 else activePage).coerceIn(0, pages.lastIndex.coerceAtLeast(0))
 
         LaunchedEffect(voicePage, initialPreparation) {
             if (initialPreparation) activePage = 0
             if (voicePage != null) activePage = voicePage
         }
-        LaunchedEffect(preview?.segments?.size, preview?.segments?.lastOrNull()?.text?.length) {
-            if (preview != null && scrollState.maxValue in 1 until Int.MAX_VALUE) {
-                scrollState.scrollTo(scrollState.maxValue)
-            }
-        }
-        LaunchedEffect(finalReply?.id, currentIndex, playing, if (playing) scrollState.maxValue else 0) {
-            if (finalReply != null && (!playing || scrollState.maxValue != Int.MAX_VALUE)) {
-                scrollState.scrollTo(if (playing) scrollState.maxValue else 0)
-            }
+        LaunchedEffect(currentIndex) {
+            scrollState.scrollTo(0)
         }
 
         LaunchedEffect(finalReply?.id, currentIndex, pages, audioActive, scrollState.isScrollInProgress) {
@@ -168,10 +151,10 @@ fun PetReplyBubble(
             }
             val chars = page.segments.sumOf { it.text.length }
             if (currentIndex < pages.lastIndex) {
-                delay((chars * 90L + 1800L).coerceIn(2600L, 7200L))
+                delay(page.segments.maxOf { it.readingDurationMs })
                 activePage = currentIndex + 1
             } else {
-                delay((chars * 115L + 3600L).coerceIn(4500L, 12000L))
+                delay((chars * 115L + 2400L).coerceAtLeast(6000L))
                 dismissed = true
             }
         }
@@ -220,12 +203,9 @@ fun PetReplyBubble(
                     modifier = Modifier.verticalScroll(scrollState).padding(bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (message == null) {
-                        Text(workStatus.orEmpty(), style = replyStyle, color = colors.warmBrownTitle)
-                    } else if (preview != null) {
-                        segments.forEachIndexed { index, segment ->
-                            BubbleSegmentRow(segment, replyStyle, showCursor = index == segments.lastIndex)
-                        }
+                    if (finalReply == null) {
+                        Text(workStatus?.takeIf { it.isNotBlank() } ?: stringResource(R.string.thinking_hint),
+                            style = replyStyle, color = colors.warmBrownTitle)
                     } else {
                         val page = pages.getOrNull(currentIndex)
                         val shown = if (hideSpeechDuringPrepare) page?.segments.orEmpty().takeWhile { it != page?.voice } else page?.segments.orEmpty()
@@ -255,8 +235,7 @@ fun PetReplyBubble(
 @Composable
 private fun BubbleSegmentRow(
     segment: MessageSegment,
-    replyStyle: androidx.compose.ui.text.TextStyle,
-    showCursor: Boolean = false
+    replyStyle: androidx.compose.ui.text.TextStyle
 ) {
     val colors = KikimoraColors.current
     if (segment.kind == SegmentKind.NARRATION) {
@@ -276,12 +255,10 @@ private fun BubbleSegmentRow(
                     .background(colors.warmBrownTitle.copy(alpha = 0.32f))
             )
             Spacer(modifier = Modifier.width(8.dp))
-            StreamingCursorText(
+            Text(
                 text = segment.text,
                 style = replyStyle,
-                color = colors.narrationText,
-                showCursor = showCursor,
-                cursorColor = colors.sakuraAccent
+                color = colors.narrationText
             )
         }
     } else {
@@ -292,12 +269,10 @@ private fun BubbleSegmentRow(
                 .background(colors.userBubble.copy(alpha = 0.34f))
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            StreamingCursorText(
+            Text(
                 text = segment.text,
                 style = replyStyle,
-                color = colors.inkText,
-                showCursor = showCursor,
-                cursorColor = colors.sakuraDeep
+                color = colors.inkText
             )
         }
     }

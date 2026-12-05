@@ -311,14 +311,17 @@ class CompanionViewModel(
         }
     }
 
-    fun toggleAudioPlayback(message: ChatMessage) {
+    fun toggleAudioPlayback(message: ChatMessage, syncStageAudio: Boolean = false) {
         val config = _uiState.value.config
         val audio = _uiState.value.messages.firstOrNull { it.id == message.id }?.audioStream ?: message.audioStream
         if (audio != null) {
             if (voicePlayer.state.value.activeMessageId == message.id) {
                 voicePlayer.stop()
             } else {
-                voicePlayer.playStream(message.id, audio, config.token, auto = false)
+                voicePlayer.playStream(
+                    message.id, audio, config.token, auto = false,
+                    stageSegments = message.segments.takeIf { syncStageAudio }
+                )
                 if (!audio.complete) refreshAudioTurn(audio)
             }
             return
@@ -922,7 +925,7 @@ class CompanionViewModel(
                 }
                 petMotionController.applyReplyExpression(replyMsg.mood, replyMsg.blush)
                 petMotionController.enqueueReplyActions(replyMsg.turnId, replyMsg.actionSequence)
-                maybeAutoPlay(replyMsg)
+                maybeAutoPlay(replyMsg, syncStageAudio)
                 replyMsg.audioStream?.let(::refreshAudioTurn)
             }.onFailure { err ->
                 streamingBuffer.clear()
@@ -981,11 +984,14 @@ class CompanionViewModel(
         }
     }
 
-    private fun maybeAutoPlay(message: ChatMessage) {
+    private fun maybeAutoPlay(message: ChatMessage, syncStageAudio: Boolean = false) {
         val config = _uiState.value.config
         if (!config.autoPlayVoice) return
         message.audioStream?.let { audio ->
-            voicePlayer.playStream(message.id, audio, config.token, auto = true)
+            voicePlayer.playStream(
+                message.id, audio, config.token, auto = true,
+                stageSegments = message.segments.takeIf { syncStageAudio }
+            )
             return
         }
         val audio = message.audioUrl ?: return

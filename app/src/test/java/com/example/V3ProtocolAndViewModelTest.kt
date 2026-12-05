@@ -15,6 +15,7 @@ import com.example.data.model.ChatTurnResponse
 import com.example.data.model.ConnectionConfig
 import com.example.data.model.ControlResponse
 import com.example.data.model.KikimoraStatusState
+import com.example.data.model.MessageSegment
 import com.example.data.model.MobileAudioClip
 import com.example.data.model.MobileAudioTurn
 import com.example.data.model.PiModelConfig
@@ -499,11 +500,13 @@ class V3ProtocolAndViewModelTest {
         vm.configureForTest(config)
         advanceUntilIdle()
         backend.nextChatDeferred = CompletableDeferred(Result.success(turn))
-        assertTrue(vm.sendMessage("测试分段"))
+        assertTrue(vm.sendMessage("测试分段", syncStageAudio = true))
         advanceUntilIdle()
         assertFalse(vm.uiState.value.isSending)
         assertEquals("尝尝吧。", vm.uiState.value.latestPetReply?.segments?.last()?.text)
         assertEquals(0, player.startedStreams.single().clips.size)
+        assertEquals(turn.message.segments, player.startedStageSegments.single())
+        assertEquals(2600L, turn.message.segments.first().readingDurationMs)
 
         val event = BackendApiClient.parseSseEvent("mobile_audio_update", """{
             "turn_id":"ent_test_1","segment_indices":[1,2],"clips":[
@@ -699,6 +702,7 @@ class V3ProtocolAndViewModelTest {
         val autoPlayCalls = mutableListOf<Pair<String, String>>()
         val manualToggleCalls = mutableListOf<Pair<String, String>>()
         val startedStreams = mutableListOf<MobileAudioTurn>()
+        val startedStageSegments = mutableListOf<List<MessageSegment>?>()
         val streamUpdates = mutableListOf<MobileAudioTurn>()
         private val seenAuto = mutableSetOf<String>()
 
@@ -718,8 +722,12 @@ class V3ProtocolAndViewModelTest {
 
         override fun stop() = Unit
         override fun release() = Unit
-        override fun playStream(messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean) {
+        override fun playStream(
+            messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean,
+            stageSegments: List<MessageSegment>?
+        ) {
             startedStreams.add(audio)
+            startedStageSegments.add(stageSegments)
         }
 
         override fun updateStream(messageId: String, audio: MobileAudioTurn) {

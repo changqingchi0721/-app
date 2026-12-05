@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.SystemClock
+import com.example.data.model.MessageSegment
 import com.example.data.model.MobileAudioTurn
 import com.example.util.AppDiagnostics
 import kotlinx.coroutines.CoroutineScope
@@ -36,7 +38,10 @@ interface VoicePlayer {
     fun togglePlay(messageId: String, audioUrl: String, authToken: String = "")
     fun play(messageId: String, audioUrl: String, authToken: String = "")
     fun playAutoOnce(messageId: String, audioUrl: String, authToken: String = "")
-    fun playStream(messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean)
+    fun playStream(
+        messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean,
+        stageSegments: List<MessageSegment>? = null
+    )
     fun updateStream(messageId: String, audio: MobileAudioTurn)
     fun stop()
     fun release()
@@ -52,8 +57,17 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
+    private var stageHoldJob: Job? = null
     private val autoPlayedMessageIds = mutableSetOf<String>()
-    private data class StreamPlayback(val messageId: String, val authToken: String, var audio: MobileAudioTurn, var nextClip: Int = 0)
+    private data class StreamPlayback(
+        val messageId: String,
+        val authToken: String,
+        var audio: MobileAudioTurn,
+        val stageSegments: List<MessageSegment>?,
+        var nextClip: Int = 0,
+        var stageIndex: Int = 0,
+        var voicedPageStartedAt: Long? = null
+    )
     private var stream: StreamPlayback? = null
 
     private val _state = MutableStateFlow(VoicePlaybackState())
@@ -77,14 +91,17 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     override fun play(messageId: String, audioUrl: String, authToken: String) {
         if (!isPlayableAudioUrl(audioUrl)) return
-        stream = null
+        stop()
         prepareClip(messageId, audioUrl, authToken)
     }
 
-    override fun playStream(messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean) {
+    override fun playStream(
+        messageId: String, audio: MobileAudioTurn, authToken: String, auto: Boolean,
+        stageSegments: List<MessageSegment>?
+    ) {
         if (auto && !autoPlayedMessageIds.add(messageId)) return
-        releasePlayerInternal()
-        stream = StreamPlayback(messageId, authToken, audio)
+        stop()
+        stream = StreamPlayback(messageId, authToken, audio, stageSegments?.takeIf { it.isNotEmpty() })
         _state.value = VoicePlaybackState(activeMessageId = messageId)
         advanceStream()
     }
@@ -97,6 +114,12 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     private fun advanceStream() {
         val current = stream ?: return
+        if (stageHoldJob != null) return
+        val stage = current.stageSegments
+        if (stage != null) {
+            advanceStageStream(current, stage)
+            return
+        }
         val clip = current.audio.clips.getOrNull(current.nextClip)
         if (clip != null) {
             current.nextClip++
@@ -105,6 +128,40 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
             if (current.nextClip == 0) fail(current.messageId, "本轮没有可播放的语音") else stop()
         } else {
             _state.value = _state.value.copy(isPlaying = false, isPreparing = true, durationLabel = "等待语音…")
+        }
+    }
+
+    private fun advanceStageStream(current: StreamPlayback, segments: List<MessageSegment>) {
+        val index = current.stageIndex
+        val segment = segments.getOrNull(index)
+        if (segment == null) {
+            stop()
+            return
+        }
+
+        val clip = current.audio.clips.getOrNull(current.nextClip)
+        _state.value = VoicePlaybackState(activeMessageId = current.messageId, isPreparing = true, segmentIndex = index)
+        if (clip?.segmentIndex == index) {
+            if (current.voicedPageStartedAt == null) current.voicedPageStartedAt = SystemClock.elapsedRealtime()
+            current.nextClip++
+            prepareClip(current.messageId, clip.url, current.authToken, index)
+            return
+        }
+        // Clips arrive in segment order. A later clip or the final snapshot closes this segment.
+        if (clip == null && !current.audio.complete && index in current.audio.segmentIndices) return
+
+        val startedAt = current.voicedPageStartedAt
+        val holdMs = when {
+            startedAt != null -> (1450L - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(550L)
+            index == segments.lastIndex -> 550L
+            else -> segment.readingDurationMs
+        }
+        stageHoldJob = scope.launch {
+            delay(holdMs)
+            stageHoldJob = null
+            current.stageIndex++
+            current.voicedPageStartedAt = null
+            advanceStream()
         }
     }
 
@@ -161,8 +218,13 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                 }
                 setOnCompletionListener { mp ->
                     if (mediaPlayer !== mp) return@setOnCompletionListener
-                    releasePlayerInternal()
-                    if (stream == null) stop() else advanceStream()
+                    if (stream == null) {
+                        // Inside MediaPlayer.apply, an unqualified stop() targets the native player.
+                        this@VoicePlayerManager.stop()
+                    } else {
+                        releasePlayerInternal()
+                        advanceStream()
+                    }
                 }
                 setOnErrorListener { mp, what, extra ->
                     if (mediaPlayer === mp) {
@@ -186,6 +248,8 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     override fun stop() {
         stream = null
+        stageHoldJob?.cancel()
+        stageHoldJob = null
         releasePlayerInternal()
         _state.value = VoicePlaybackState()
     }

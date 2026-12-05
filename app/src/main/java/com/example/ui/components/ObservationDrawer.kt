@@ -109,6 +109,7 @@ fun ObservationNotebookDrawer(
     onUploadDiagnostic: () -> Unit,
     isUploadingDiagnostic: Boolean,
     diagnosticNotice: String?,
+    updateAction: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = KikimoraColors.current
@@ -171,6 +172,7 @@ fun ObservationNotebookDrawer(
                         diagnosticNotice?.let { notice ->
                             Text(notice, style = MaterialTheme.typography.labelSmall, color = colors.narrationText)
                         }
+                        updateAction()
                     }
                     if (showCloseButton) {
                         IconButton(
