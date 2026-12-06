@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 data class CompanionUiState(
@@ -123,6 +124,7 @@ class CompanionViewModel(
     private var bootstrapJob: Job? = null
     private val backendRoutes = BackendRoutes(application)
     private var historyVoiceRequest: Job? = null
+    private var replyActionJob: Job? = null
     private var sseConnected: Boolean = false
     private var streamingBuffer = StringBuilder()
     private var notebookGeneration = 0L
@@ -502,6 +504,7 @@ class CompanionViewModel(
         if (voicePlayer.state.value.activeMessageId?.startsWith("pet-interaction-") == true) {
             voicePlayer.stop()
         }
+        replyActionJob?.cancel()
         petMotionController.clearReactionWhisper()
 
         val displayText = if (trimmed.isEmpty()) "（分享了一张照片）" else trimmed
@@ -998,8 +1001,8 @@ class CompanionViewModel(
                     )
                 }
                 petMotionController.applyReplyExpression(replyMsg.mood, replyMsg.blush)
-                petMotionController.enqueueReplyActions(replyMsg.turnId, replyMsg.actionSequence)
                 maybeAutoPlay(replyMsg, syncStageAudio)
+                presentReplyActions(replyMsg, syncStageAudio)
                 replyMsg.audioStream?.let(::refreshAudioTurn)
             }.onFailure { err ->
                 streamingBuffer.clear()
@@ -1011,6 +1014,26 @@ class CompanionViewModel(
                         bannerNotice = "发送失败：${err.message ?: "请检查网络连接"}"
                     )
                 }
+            }
+        }
+    }
+
+    private fun presentReplyActions(reply: ChatMessage, syncStageAudio: Boolean) {
+        if (reply.actionSequence.isEmpty()) return
+        if (!syncStageAudio || !_uiState.value.config.autoPlayVoice || !reply.canPlayAudio) {
+            petMotionController.enqueueReplyActions(reply.turnId, reply.actionSequence)
+            return
+        }
+        replyActionJob?.cancel()
+        replyActionJob = viewModelScope.launch {
+            // Let full-stage gestures start with the spoken reply when its first clip is ready.
+            withTimeoutOrNull(9000L) {
+                voicePlayer.state.first {
+                    (it.activeMessageId == reply.id && it.isPlaying) || it.failedMessageId == reply.id
+                }
+            }
+            if (_uiState.value.latestPetReply?.id == reply.id && !_uiState.value.isSending) {
+                petMotionController.enqueueReplyActions(reply.turnId, reply.actionSequence)
             }
         }
     }

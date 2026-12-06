@@ -109,7 +109,9 @@ fun InteractivePetOverlay(
         }
     }
 
-    LaunchedEffect(petState.motionPhase, petState.actionRunId) {
+    val replyFramePresented = petState.motionPhase == PetMotionPhase.REPLY_ACTION &&
+        petState.presentedActionRunId == petState.actionRunId
+    LaunchedEffect(petState.motionPhase, petState.actionRunId, replyFramePresented) {
         when (petState.motionPhase) {
             PetMotionPhase.THROWN_FLIGHT -> {
                 var lastNanos = withFrameNanos { it }
@@ -126,10 +128,14 @@ fun InteractivePetOverlay(
                 val fallbackMs = when (phase) {
                     PetMotionPhase.LANDING -> 240L
                     PetMotionPhase.PART_REACTION -> 900L
-                    else -> 950L
+                    else -> 1250L
                 }
                 val clip = petState.activeActionId?.let { assetProvider.resolveAction(currentOutfit, it) }
-                delay(clip?.let { it.durationMs + 250L } ?: fallbackMs)
+                delay(when {
+                    clip == null -> fallbackMs
+                    phase == PetMotionPhase.REPLY_ACTION && !replyFramePresented -> 2500L
+                    else -> clip.durationMs + 250L
+                })
                 if (phase == PetMotionPhase.LANDING) {
                     controller.finishLanding(currentOutfit)
                 } else {

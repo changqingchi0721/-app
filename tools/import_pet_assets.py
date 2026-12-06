@@ -50,6 +50,24 @@ MAID_CLIPS = (
     ("happy_jump", "情绪_开心蹦跳", "png", "none"),
 )
 
+EXTRA_REPLY_CLIPS = (
+    ("lean_clingy", "互动_粘人前倾", "png", "none"),
+    ("happy_sway", "情绪_开心轻晃", "png", "none"),
+    ("lonely_down", "情绪_孤单低落", "png", "none"),
+    ("pour_tea", "家务_倒茶", "png", "none"),
+    ("serve_tea", "家务_端茶", "png", "none"),
+    ("keep_ledger", "家务_记账本", "png", "none"),
+    ("sweep_floor", "家务_拿扫把扫地", "png", "none"),
+    ("feather_duster", "家务_鸡毛掸子掸灰", "png", "none"),
+    ("tidy_up", "待机_整理仪容", "png", "none"),
+    ("stretch_lazy", "待机_伸懒腰", "png", "none"),
+    ("sleepy_ears", "待机_犯困垂耳", "png", "none"),
+    ("doze_nod", "待机_打瞌睡点头", "png", "none"),
+    ("graceful_turn", "移动_优雅转身", "png", "none"),
+    ("sleepy_walk", "移动_犯困拖步走", "png", "none"),
+    ("light_jog", "移动_轻快小跑", "png", "none"),
+)
+
 EXPRESSIONS = {
     "neutral": "01_平静",
     "pout": "02_噘嘴",
@@ -80,25 +98,33 @@ def export_static(source, output, outfit):
     return paths
 
 
-def export_clips(desktop_root, output, config):
+def export_clips(desktop_root, output, config, clips_to_export=MAID_CLIPS + EXTRA_REPLY_CLIPS):
     base_fps = config["fps"]
     trim_ranges = config["clip_trim_ranges"]
     clips = {}
-    for key, action, section, loop in MAID_CLIPS:
+    for clip in clips_to_export:
+        key, action, section, loop = clip
         frames = sorted((desktop_root / action / section).glob("*.png"))
         range_key = action if section == "png" else f"{action}/{section}"
         start, stop = trim_ranges.get(range_key, (0, len(frames)))
         selected = frames[start:stop]
         if len(selected) < 2:
             raise ValueError(f"缺少动作帧：{action}/{section}")
+        fps = base_fps
+        quality = 95
+        if clip in EXTRA_REPLY_CLIPS:
+            fps = min(base_fps, 16)
+            length = max(2, round(len(selected) * fps / base_fps))
+            selected = [selected[round(index * (len(selected) - 1) / (length - 1))]
+                        for index in range(length)]
+            quality = 89
         encoded = []
         for index, file in enumerate(selected):
             with Image.open(file) as original:
                 if original.size != CANVAS_SIZE:
                     raise ValueError(f"动作画布尺寸和桌宠配置不一致：{file}")
                 relative = Path("maid") / "actions" / key / f"{index:03d}.webp"
-                encoded.append(save_webp(original.convert("RGBA"), output, relative, quality=95, method=4))
-        fps = base_fps
+                encoded.append(save_webp(original.convert("RGBA"), output, relative, quality=quality, method=4))
         if section == "intro_png":
             seconds = max(0.5, config["drag_intro_target_sec"])
             fps = max(base_fps * 1.15, min(base_fps * 1.55, len(encoded) / seconds))
@@ -215,7 +241,7 @@ def main():
             "loop": "loop",
         }
     }
-    for key, desktop_name, *_ in MAID_CLIPS:
+    for key, desktop_name, *_ in MAID_CLIPS + EXTRA_REPLY_CLIPS:
         template["action_aliases"].setdefault(desktop_name, key)
     template["action_aliases"].update(
         {

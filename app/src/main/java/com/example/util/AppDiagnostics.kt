@@ -12,7 +12,8 @@ import java.io.File
 /** Only app lifecycle markers and stack locations. Exception messages and request data are excluded. */
 object AppDiagnostics {
     enum class Event {
-        ACTIVITY_START, STAGE_FULL, STAGE_SPLIT, CHAT_START, REPLY_FIRST_VISIBLE, REPLY_FINAL, AUDIO_PLAYING, AUDIO_FAILED, UNCAUGHT
+        ACTIVITY_START, STAGE_FULL, STAGE_SPLIT, CHAT_START, REPLY_FIRST_VISIBLE, REPLY_FINAL,
+        REPLY_ACTION_QUEUED, REPLY_ACTION_FRAME, REPLY_ACTION_FALLBACK, AUDIO_PLAYING, AUDIO_FAILED, UNCAUGHT
     }
 
     private val lock = Any()

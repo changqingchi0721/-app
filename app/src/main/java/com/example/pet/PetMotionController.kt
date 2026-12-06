@@ -1,6 +1,7 @@
 package com.example.pet
 
 import com.example.data.model.StageOutfit
+import com.example.util.AppDiagnostics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -301,12 +302,18 @@ class PetMotionController(
     }
 
     fun onActionFramePresented(actionId: String, runId: Long) {
+        val active = _state.value
+        if (active.activeActionId != actionId || active.actionRunId != runId ||
+            active.presentedActionRunId == runId
+        ) return
         _state.update { cur ->
-            if ((cur.motionPhase == PetMotionPhase.PART_REACTION || cur.motionPhase == PetMotionPhase.BLUSH_IDLE) &&
+            if ((cur.motionPhase == PetMotionPhase.PART_REACTION || cur.motionPhase == PetMotionPhase.BLUSH_IDLE ||
+                    cur.motionPhase == PetMotionPhase.REPLY_ACTION) &&
                 cur.activeActionId == actionId && cur.actionRunId == runId
             ) cur.copy(presentedActionRunId = runId)
             else cur
         }
+        if (active.motionPhase == PetMotionPhase.REPLY_ACTION) AppDiagnostics.record(AppDiagnostics.Event.REPLY_ACTION_FRAME)
     }
 
     fun showInteractionCaption(text: String, durationMs: Long) {
@@ -345,6 +352,7 @@ class PetMotionController(
         if (clean.isEmpty()) return
         val cur = _state.value
         if (!turnId.isNullOrBlank() && cur.lastProcessedTurnId == turnId) return
+        AppDiagnostics.record(AppDiagnostics.Event.REPLY_ACTION_QUEUED)
 
         val mergedQueue = cur.pendingReplyActions + clean
         _state.update {

@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +71,7 @@ import com.example.pet.PetFrameRef
 import com.example.pet.PetLoopMode
 import com.example.pet.PetMotionController
 import com.example.ui.theme.KikimoraColors
+import com.example.util.AppDiagnostics
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -149,8 +151,9 @@ fun KikimoraStage(
     val useFallbackAction = isReplyAction && activeActionId != null && actionClip == null
     LaunchedEffect(useFallbackAction, actionRunId) {
         if (useFallbackAction) {
+            AppDiagnostics.record(AppDiagnostics.Event.REPLY_ACTION_FALLBACK)
             fallbackActionProgress.snapTo(0f)
-            fallbackActionProgress.animateTo(1f, tween(780))
+            fallbackActionProgress.animateTo(1f, tween(1050))
         }
     }
 
@@ -216,9 +219,25 @@ fun KikimoraStage(
                 if (useFallbackAction) {
                     val lift = sin(fallbackActionProgress.value * Math.PI).toFloat()
                     val sway = sin(fallbackActionProgress.value * 2 * Math.PI).toFloat()
-                    val cheerful = expressionId == "smile"
-                    translationY = -lift * size.height * if (cheerful) 0.035f else 0.009f
-                    rotationZ = sway * if (expressionId == "blush") 1.4f else 2.4f
+                    transformOrigin = TransformOrigin(0.5f, 0.88f)
+                    when (activeActionId) {
+                        "lean_clingy", "互动_粘人前倾" -> {
+                            scaleX = 1f + lift * 0.085f
+                            scaleY = scaleX
+                            rotationZ = -lift * 5f
+                            translationY = lift * size.height * 0.018f
+                        }
+                        "bow_greet", "礼仪_鞠躬问好", "doze_nod", "待机_打瞌睡点头" -> {
+                            scaleY = 1f - lift * 0.13f
+                            rotationZ = lift * 8f
+                            translationY = lift * size.height * 0.03f
+                        }
+                        else -> {
+                            val cheerful = expressionId == "smile"
+                            translationY = -lift * size.height * if (cheerful) 0.06f else 0.024f
+                            rotationZ = sway * if (expressionId == "blush") 3.5f else 5f
+                        }
+                    }
                 }
             }
             .then(
@@ -250,7 +269,7 @@ fun KikimoraStage(
                 PetCanvasLayer(
                     target = maidPose,
                     assetProvider = assetProvider,
-                    onActionStarted = if (outfit == StageOutfit.MAID) onActionStarted else null,
+                    onActionStarted = if (outfit == StageOutfit.MAID && !useFallbackAction) onActionStarted else null,
                     onActionFinished = if (outfit == StageOutfit.MAID) onActionFinished else null,
                     modifier = Modifier
                         .fillMaxSize()
@@ -261,7 +280,7 @@ fun KikimoraStage(
                 PetCanvasLayer(
                     target = casualPose,
                     assetProvider = assetProvider,
-                    onActionStarted = if (outfit == StageOutfit.CASUAL) onActionStarted else null,
+                    onActionStarted = if (outfit == StageOutfit.CASUAL && !useFallbackAction) onActionStarted else null,
                     onActionFinished = if (outfit == StageOutfit.CASUAL) onActionFinished else null,
                     modifier = Modifier
                         .fillMaxSize()
@@ -429,10 +448,12 @@ private fun PetCanvasLayer(
 
         // Ensure first frame is ready so animations never drop or flash blank at t=0
         val firstFrame = clip.frames[0]
-        val firstBitmap = assetProvider.getCachedBitmap(firstFrame)
+        val decodedFirst = assetProvider.getCachedBitmap(firstFrame)
             ?: assetProvider.decodeBitmapAsync(firstFrame)
+        val firstBitmap = decodedFirst
             ?: assetProvider.getCachedBitmap(target.fallback)
             ?: assetProvider.decodeBitmapAsync(target.fallback)
+        var presentedActionFrame = decodedFirst != null
         if (firstBitmap != null) {
             if (firstBitmap === player.outgoingBitmap) {
                 player.outgoingBitmap = null
@@ -441,7 +462,7 @@ private fun PetCanvasLayer(
             }
             player.currentBitmap = firstBitmap
             player.drawTick++
-            if (isNewPose) target.actionId?.let { latestOnActionStarted?.invoke(it, target.actionRunId) }
+            if (presentedActionFrame) target.actionId?.let { latestOnActionStarted?.invoke(it, target.actionRunId) }
         }
 
         val prefetchChannel = Channel<Int>(Channel.CONFLATED)
@@ -527,6 +548,10 @@ private fun PetCanvasLayer(
                 val desiredRef = clip.frames[idx]
                 val resolved = assetProvider.getCachedBitmap(desiredRef)
                 if (resolved != null) {
+                    if (!presentedActionFrame) {
+                        presentedActionFrame = true
+                        target.actionId?.let { latestOnActionStarted?.invoke(it, target.actionRunId) }
+                    }
                     urgentPendingRef = null
                     if (resolved !== player.currentBitmap || idx != lastPresentedIdx) {
                         player.currentBitmap = resolved
