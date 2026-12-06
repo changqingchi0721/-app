@@ -348,6 +348,7 @@ fun InteractivePetOverlay(
                 blushActive = petState.blushActive,
                 activeActionId = petState.activeActionId,
                 actionRunId = petState.actionRunId,
+                isReplyAction = petState.motionPhase == PetMotionPhase.REPLY_ACTION,
                 showAmbientGlow = centerByDefault || !dragEnabled,
                 enableBreathing = petState.motionPhase == PetMotionPhase.IDLE,
                 onActionStarted = controller::onActionFramePresented,

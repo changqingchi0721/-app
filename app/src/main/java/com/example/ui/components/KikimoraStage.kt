@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -72,6 +73,7 @@ import com.example.ui.theme.KikimoraColors
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Unified dual-outfit character renderer (<KikimoraStage>) backed by PetAssetProvider.
@@ -87,6 +89,7 @@ fun KikimoraStage(
     blushActive: Boolean = false,
     activeActionId: String? = null,
     actionRunId: Long = 0,
+    isReplyAction: Boolean = false,
     showAmbientGlow: Boolean = true,
     enableBreathing: Boolean = true,
     onActionStarted: ((String, Long) -> Unit)? = null,
@@ -141,6 +144,14 @@ fun KikimoraStage(
     }
     val actionClip: PetActionClip? = remember(assetProvider, outfit, targetActionId) {
         assetProvider.resolveAction(outfit, targetActionId)
+    }
+    val fallbackActionProgress = remember { Animatable(1f) }
+    val useFallbackAction = isReplyAction && activeActionId != null && actionClip == null
+    LaunchedEffect(useFallbackAction, actionRunId) {
+        if (useFallbackAction) {
+            fallbackActionProgress.snapTo(0f)
+            fallbackActionProgress.animateTo(1f, tween(780))
+        }
     }
 
     val maidSprite = remember(assetProvider, expressionId) {
@@ -201,6 +212,15 @@ fun KikimoraStage(
 
     Box(
         modifier = modifier
+            .graphicsLayer {
+                if (useFallbackAction) {
+                    val lift = sin(fallbackActionProgress.value * Math.PI).toFloat()
+                    val sway = sin(fallbackActionProgress.value * 2 * Math.PI).toFloat()
+                    val cheerful = expressionId == "smile"
+                    translationY = -lift * size.height * if (cheerful) 0.035f else 0.009f
+                    rotationZ = sway * if (expressionId == "blush") 1.4f else 2.4f
+                }
+            }
             .then(
                 if (showAmbientGlow) {
                     Modifier.drawBehind {

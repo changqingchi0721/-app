@@ -485,6 +485,27 @@ class V3ProtocolAndViewModelTest {
     }
 
     @Test
+    fun `mobile reply and history keep desktop actions and replay metadata`() {
+        val payload = JSONObject("""{
+            "id":"reply1","role":"assistant","text":"早安。",
+            "turn_id":"turn_123","action":"礼仪_鞠躬问好",
+            "action_sequence":[{"action":"礼仪_鞠躬问好"},{"action":"互动_比心心"}],
+            "history_voice":true
+        }""")
+        val reply = BackendApiClient.parseChatTurnData(payload, "https://example.com", "").message
+        assertEquals(listOf("礼仪_鞠躬问好", "互动_比心心"), reply.actionSequence)
+        assertTrue(reply.historyVoice)
+        val control = BackendApiClient.parseControlData(JSONObject("""{
+            "audio_stream":{"turn_id":"turn_123","segment_indices":[0],"clips":[
+                {"segment_index":0,"audio_url":"/api/mobile/audio/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ogg"}
+            ],"complete":true}
+        }"""), "https://example.com", "")
+        assertEquals("turn_123", control.audioStream?.turnId)
+        assertTrue(control.audioStream?.complete == true)
+        assertEquals(1, control.audioStream?.clips?.size)
+    }
+
+    @Test
     fun `progressive audio retains final text and recovers its ordered snapshot on reconnect`() = runTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val backend = FakeV3Backend()

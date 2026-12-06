@@ -69,7 +69,8 @@ data class ChatMessage(
     val isWakeup: Boolean = false,
     val isStreaming: Boolean = false,
     val actionSequence: List<String> = emptyList(),
-    val audioStream: MobileAudioTurn? = null
+    val audioStream: MobileAudioTurn? = null,
+    val historyVoice: Boolean = false
 ) {
     val canPlayAudio: Boolean
         get() = !audioUrl.isNullOrBlank() || audioStream?.let { !it.complete || it.clips.isNotEmpty() } == true
@@ -200,7 +201,9 @@ data class ControlResponse(
     val piModel: PiModelConfig? = null,
     val history: List<ChatMessage>? = null,
     val state: KikimoraStatusState? = null,
-    val needsBootstrapRefresh: Boolean = false
+    val needsBootstrapRefresh: Boolean = false,
+    val audioUrl: String? = null,
+    val audioStream: MobileAudioTurn? = null
 )
 
 sealed interface SseEvent {

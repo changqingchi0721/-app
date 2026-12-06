@@ -563,7 +563,9 @@ class BackendApiClient(
                 piModel = piModel,
                 history = history,
                 state = state,
-                needsBootstrapRefresh = history == null && mode != null
+                needsBootstrapRefresh = history == null && mode != null,
+                audioUrl = resolveUrlStatic(baseUrl, token, data.optString("audio_url")),
+                audioStream = data.optJSONObject("audio_stream")?.let { parseAudioTurn(it, baseUrl) }
             )
         }
 
@@ -821,7 +823,9 @@ class BackendApiClient(
             val msgId = obj.optString("id").takeIf { it.isNotBlank() && it != "null" }
                 ?: turnId
                 ?: UUID.randomUUID().toString()
-            val actions = parseActionSequence(obj.optJSONArray("action_sequence"))
+            val actions = parseActionSequence(obj.optJSONArray("action_sequence")).ifEmpty {
+                listOfNotNull(obj.optString("action").takeIf { it.isNotBlank() && it != "null" })
+            }
 
             return ChatMessage(
                 id = msgId,
@@ -836,7 +840,8 @@ class BackendApiClient(
                     ?: currentTimeLabel(),
                 isWakeup = isWakeup || obj.optBoolean("is_wakeup", false),
                 actionSequence = actions,
-                audioStream = obj.optJSONObject("audio_stream")?.let { parseAudioTurn(it, baseUrl) }
+                audioStream = obj.optJSONObject("audio_stream")?.let { parseAudioTurn(it, baseUrl) },
+                historyVoice = obj.optBoolean("history_voice")
             )
         }
 

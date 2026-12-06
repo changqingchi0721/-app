@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.kikimora.wrmpkn"
     minSdk = 24
     targetSdk = 36
-    versionCode = providers.gradleProperty("qiqiVersionCode").orElse("5").get().toInt()
-    versionName = providers.gradleProperty("qiqiVersionName").orElse("1.2.2").get()
+    versionCode = providers.gradleProperty("qiqiVersionCode").orElse("6").get().toInt()
+    versionName = providers.gradleProperty("qiqiVersionName").orElse("1.2.3").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

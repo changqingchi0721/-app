@@ -757,8 +757,8 @@ private fun KikimoraTurnBlock(
     onToggleAudio: (ChatMessage) -> Unit
 ) {
     val colors = KikimoraColors.current
-    val lastSpeechIndex = message.segments.indexOfLast { it.kind == SegmentKind.SPEECH }
-    val hasPlayableAudio = message.audioStream?.let { message.canPlayAudio } ?: VoicePlayerManager.isPlayableAudioUrl(message.audioUrl)
+    val hasPlayableAudio = message.historyVoice || (message.audioStream?.let { message.canPlayAudio }
+        ?: VoicePlayerManager.isPlayableAudioUrl(message.audioUrl))
 
     Column(
         modifier = Modifier
@@ -797,7 +797,6 @@ private fun KikimoraTurnBlock(
 
                 SegmentKind.SPEECH -> {
                     val isFirstSpeech = index == message.segments.indexOfFirst { it.kind == SegmentKind.SPEECH }
-                    val attachAudioHere = index == lastSpeechIndex && hasPlayableAudio
 
                     Surface(
                         shape = RoundedCornerShape(
@@ -874,108 +873,115 @@ private fun KikimoraTurnBlock(
                                 }
                             }
 
-                            if (attachAudioHere) {
-                                val isThisActive = playbackState.activeMessageId == message.id
-                                val isPlaying = isThisActive && playbackState.isPlaying
-                                val isPreparing = isThisActive && playbackState.isPreparing
-                                val isFailed = playbackState.failedMessageId == message.id
-                                val progress = if (isThisActive) playbackState.progress else 0f
-
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isFailed) colors.gentleErrorBg else colors.creamSurface,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isFailed) colors.gentleError.copy(alpha = 0.4f) else colors.cardBorder
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onToggleAudio(message) }
-                                        .testTag("audio_play_bar_${message.id}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        isFailed -> colors.gentleError.copy(alpha = 0.16f)
-                                                        isPlaying -> colors.sakuraAccent
-                                                        else -> colors.userBubble
-                                                    }
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            when {
-                                                isPreparing -> CircularProgressIndicator(
-                                                    strokeWidth = 2.dp,
-                                                    color = colors.sakuraDeep,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                isFailed -> Icon(
-                                                    imageVector = Icons.Rounded.Refresh,
-                                                    contentDescription = "重试播放语音",
-                                                    tint = colors.gentleError,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                else -> Icon(
-                                                    imageVector = if (isPlaying) {
-                                                        Icons.Rounded.Pause
-                                                    } else {
-                                                        Icons.Rounded.PlayArrow
-                                                    },
-                                                    contentDescription = stringResource(R.string.cd_play_audio),
-                                                    tint = if (isPlaying) colors.postcardSurface else colors.sakuraDeep,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        if (isFailed) {
-                                            Text(
-                                                text = playbackState.errorMessage ?: "播放失败 · 点按重试",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.gentleError,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        } else {
-                                            LinearProgressIndicator(
-                                                progress = { if (isThisActive) progress else 0f },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(4.dp)
-                                                    .clip(CircleShape),
-                                                color = colors.sakuraAccent,
-                                                trackColor = colors.userBubble,
-                                                strokeCap = StrokeCap.Round
-                                            )
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Text(
-                                                text = if (isThisActive && playbackState.durationLabel.isNotBlank()) {
-                                                    playbackState.durationLabel
-                                                } else {
-                                                    "点按播放"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.narrationText
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
+            }
+        }
+        if (hasPlayableAudio) ReplyVoiceBar(message, playbackState, onToggleAudio)
+    }
+}
+
+@Composable
+private fun ReplyVoiceBar(
+    message: ChatMessage,
+    playbackState: VoicePlaybackState,
+    onToggleAudio: (ChatMessage) -> Unit
+) {
+    val colors = KikimoraColors.current
+    val isThisActive = playbackState.activeMessageId == message.id
+    val isPlaying = isThisActive && playbackState.isPlaying
+    val isPreparing = isThisActive && playbackState.isPreparing
+    val isFailed = playbackState.failedMessageId == message.id
+    val progress = if (isThisActive) playbackState.progress else 0f
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isFailed) colors.gentleErrorBg else colors.creamSurface,
+        border = BorderStroke(
+            1.dp,
+            if (isFailed) colors.gentleError.copy(alpha = 0.4f) else colors.cardBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth(0.94f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onToggleAudio(message) }
+            .testTag("audio_play_bar_${message.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isFailed -> colors.gentleError.copy(alpha = 0.16f)
+                            isPlaying -> colors.sakuraAccent
+                            else -> colors.userBubble
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    isPreparing -> CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = colors.sakuraDeep,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    isFailed -> Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "重试播放语音",
+                        tint = colors.gentleError,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    else -> Icon(
+                        imageVector = if (isPlaying) {
+                            Icons.Rounded.Pause
+                        } else {
+                            Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = stringResource(R.string.cd_play_audio),
+                        tint = if (isPlaying) colors.postcardSurface else colors.sakuraDeep,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            if (isFailed) {
+                Text(
+                    text = playbackState.errorMessage ?: "播放失败 · 点按重试",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.gentleError,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { if (isThisActive) progress else 0f },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = colors.sakuraAccent,
+                    trackColor = colors.userBubble,
+                    strokeCap = StrokeCap.Round
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = if (isThisActive && playbackState.durationLabel.isNotBlank()) {
+                        playbackState.durationLabel
+                    } else {
+                        if (message.canPlayAudio) "点按播放" else "生成并播放"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.narrationText
+                )
             }
         }
     }

@@ -99,6 +99,7 @@ internal fun voicedPageAt(pages: List<ReplyBubblePage>, positionMs: Long, durati
 fun PetReplyBubble(
     reply: ChatMessage?,
     waitingForReply: Boolean,
+    firstReplySegment: MessageSegment?,
     workStatus: String?,
     playbackState: VoicePlaybackState,
     onToggleAudio: (ChatMessage) -> Unit
@@ -204,8 +205,12 @@ fun PetReplyBubble(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (finalReply == null) {
-                        Text(workStatus?.takeIf { it.isNotBlank() } ?: stringResource(R.string.thinking_hint),
-                            style = replyStyle, color = colors.warmBrownTitle)
+                        if (waitingForReply && firstReplySegment != null) {
+                            BubbleSegmentRow(firstReplySegment, replyStyle)
+                        } else {
+                            Text(workStatus?.takeIf { it.isNotBlank() } ?: stringResource(R.string.thinking_hint),
+                                style = replyStyle, color = colors.warmBrownTitle)
+                        }
                     } else {
                         val page = pages.getOrNull(currentIndex)
                         val shown = if (hideSpeechDuringPrepare) page?.segments.orEmpty().takeWhile { it != page?.voice } else page?.segments.orEmpty()

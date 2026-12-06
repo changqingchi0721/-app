@@ -325,6 +325,7 @@ fun CompanionScreen(
                                         PetReplyBubble(
                                             reply = uiState.latestPetReply?.takeUnless { it.id == replyAtFocusEntry },
                                             waitingForReply = uiState.isSending,
+                                            firstReplySegment = uiState.firstReplySegment,
                                             workStatus = uiState.toolStatusText,
                                             playbackState = uiState.playbackState,
                                             onToggleAudio = { viewModel.toggleAudioPlayback(it, syncStageAudio = true) }

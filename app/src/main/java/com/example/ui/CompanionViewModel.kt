@@ -65,6 +65,7 @@ data class CompanionUiState(
     val avatars: Map<String, String> = emptyMap(),
     val messages: List<ChatMessage> = emptyList(),
     val streamingMessage: ChatMessage? = null,
+    val firstReplySegment: MessageSegment? = null,
     val latestPetReply: ChatMessage? = null,
     val toolStatusText: String? = null,
     val isSending: Boolean = false,
@@ -117,6 +118,7 @@ class CompanionViewModel(
     val uiState: StateFlow<CompanionUiState> = _uiState.asStateFlow()
 
     private var sseJob: Job? = null
+    private var historyVoiceRequest: Job? = null
     private var sseConnected: Boolean = false
     private var streamingBuffer = StringBuilder()
     private var notebookGeneration = 0L
@@ -312,8 +314,10 @@ class CompanionViewModel(
     }
 
     fun toggleAudioPlayback(message: ChatMessage, syncStageAudio: Boolean = false) {
+        historyVoiceRequest?.cancel()
         val config = _uiState.value.config
-        val audio = _uiState.value.messages.firstOrNull { it.id == message.id }?.audioStream ?: message.audioStream
+        val current = _uiState.value.messages.firstOrNull { it.id == message.id } ?: message
+        val audio = current.audioStream?.takeIf { !it.complete || it.clips.isNotEmpty() }
         if (audio != null) {
             if (voicePlayer.state.value.activeMessageId == message.id) {
                 voicePlayer.stop()
@@ -326,12 +330,38 @@ class CompanionViewModel(
             }
             return
         }
-        val audioUrl = message.audioUrl ?: return
+        val audioUrl = current.audioUrl
+        if (audioUrl == null) {
+            if (current.historyVoice && _uiState.value.isUsingRealBackend) playHistoryVoice(current, config)
+            return
+        }
         voicePlayer.togglePlay(
             messageId = message.id,
             audioUrl = audioUrl,
             authToken = config.token
         )
+    }
+
+    private fun playHistoryVoice(message: ChatMessage, config: ConnectionConfig) {
+        historyVoiceRequest = viewModelScope.launch {
+            val body = org.json.JSONObject().put("op", "history_audio").put("message_id", message.id)
+            apiClient.sendControl(config.serverUrl, config.token, body).onSuccess { result ->
+                if (!stillOn(config) || _uiState.value.messages.none { it.id == message.id }) return@onSuccess
+                val updated = message.copy(audioUrl = result.audioUrl, audioStream = result.audioStream)
+                _uiState.update { state ->
+                    state.copy(messages = state.messages.map { if (it.id == message.id) updated else it })
+                }
+                val audio = result.audioStream
+                if (audio != null) {
+                    voicePlayer.playStream(message.id, audio, config.token, auto = false)
+                    if (!audio.complete) refreshAudioTurn(audio)
+                } else if (result.audioUrl != null) {
+                    voicePlayer.play(message.id, result.audioUrl, config.token)
+                }
+            }.onFailure { error ->
+                if (stillOn(config)) _uiState.update { it.copy(bannerNotice = error.message ?: "这条语音暂时无法播放") }
+            }
+        }
     }
 
     fun refreshNotebook() {
@@ -459,6 +489,7 @@ class CompanionViewModel(
         val previewImage = image?.previewUri?.toString() ?: overrideImageDataUrl
         val state = _uiState.value
         if ((trimmed.isEmpty() && effectiveImageDataUrl == null) || state.isSending || state.isSwitchingMode) return false
+        historyVoiceRequest?.cancel()
         if (voicePlayer.state.value.activeMessageId?.startsWith("pet-interaction-") == true) {
             voicePlayer.stop()
         }
@@ -479,6 +510,7 @@ class CompanionViewModel(
                 pendingImage = null,
                 isSending = true,
                 streamingMessage = null,
+                firstReplySegment = null,
                 latestPetReply = null,
                 toolStatusText = "奇奇莫拉正在想呢…",
                 bannerNotice = null
@@ -858,6 +890,7 @@ class CompanionViewModel(
     }
 
     private fun handleSseChunk(event: SseEvent.ReplyChunk) {
+        if (streamingBuffer.isEmpty()) AppDiagnostics.record(AppDiagnostics.Event.REPLY_FIRST_VISIBLE)
         if (event.replacesPreview) {
             if (event.chunk.endsWith("…") && streamingBuffer.length > event.chunk.length) {
                 return
@@ -881,6 +914,10 @@ class CompanionViewModel(
         _uiState.update {
             it.copy(
                 streamingMessage = draftMsg,
+                firstReplySegment = it.firstReplySegment ?: segments.firstOrNull()?.let { segment ->
+                    val end = segment.text.indexOfFirst { char -> char in "。！？!?" }
+                    if (end >= 0) segment.copy(text = segment.text.take(end + 1)) else null
+                },
                 toolStatusText = null
             )
         }
