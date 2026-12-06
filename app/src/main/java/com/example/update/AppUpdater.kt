@@ -19,10 +19,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.DataInputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 import kotlin.coroutines.CoroutineContext
 
 class UpdateFileProvider : FileProvider()
@@ -32,7 +36,10 @@ internal data class AndroidRelease(
     val versionName: String,
     val sha256: String,
     val bytes: Long,
+    val patch: AndroidPatch? = null,
 )
+
+internal data class AndroidPatch(val from: Long, val bytes: Long, val sha256: String, val baseSha256: String)
 
 internal object AppUpdater {
     private const val MaxApkBytes = 700L * 1024L * 1024L
@@ -67,10 +74,18 @@ internal object AppUpdater {
             if (!document.optBoolean("ok")) throw IOException("更新信息无效")
             val data = document.getJSONObject("data")
             val release = data.optJSONObject("release") ?: return@withContext null
-            parseRelease(
+            val available = parseRelease(
                 release.optString("package_name"), release.optLong("version_code", -1),
                 release.optString("version_name"), release.optString("sha256"), release.optLong("size", -1L)
-            )
+            ) ?: return@withContext null
+            val patch = release.optJSONObject("patch")?.let {
+                AndroidPatch(it.optLong("from_version_code"), it.optLong("size"), it.optString("sha256"),
+                    it.optString("base_sha256"))
+            }?.takeIf {
+                it.from == BuildConfig.VERSION_CODE.toLong() && it.bytes in 1L until available.bytes &&
+                    sha256Pattern.matches(it.sha256) && sha256Pattern.matches(it.baseSha256)
+            }
+            available.copy(patch = patch)
         }
     }
 
@@ -104,46 +119,25 @@ internal object AppUpdater {
             progress(100)
             return@withContext apk
         }
-        val pending = File.createTempFile("download-", ".part", directory)
+        val installed = File(context.applicationInfo.sourceDir)
+        val patch = release.patch?.takeIf { installed.isFile && hash(installed, job) == it.baseSha256 }
+        val pending = if (patch == null) {
+            File(directory, "update-${release.versionCode}-${release.sha256.take(16)}.part")
+        } else File(directory, "update-${release.versionCode}-${patch.sha256.take(16)}.delta.part")
+        val get = request(baseUrl, token, "/apk").let { original ->
+            val url = original.url.newBuilder().addQueryParameter("version_code", release.versionCode.toString())
+            if (patch != null) url.addQueryParameter("from_version_code", patch.from.toString())
+            original.newBuilder().url(url.build()).build()
+        }
+        transfer(get, pending, patch?.bytes ?: release.bytes, patch?.sha256 ?: release.sha256, job, progress)
+        val staged = if (patch == null) pending else File.createTempFile("rebuild-", ".part", directory)
         try {
-            val get = request(baseUrl, token, "/apk").let { original ->
-                original.newBuilder().url(original.url.newBuilder()
-                    .addQueryParameter("version_code", release.versionCode.toString()).build()).build()
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-            var received = 0L
-            var lastProgress = -1
-            client.newCall(get).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("下载更新失败（HTTP ${response.code}）")
-                val body = response.body ?: throw IOException("电脑端没有返回安装包")
-                if (body.contentLength() >= 0 && body.contentLength() != release.bytes) {
-                    throw IOException("更新包大小与发布说明不一致")
-                }
-                pending.outputStream().buffered().use { stream ->
-                    val buffer = ByteArray(128 * 1024)
-                    body.byteStream().use { input ->
-                        while (true) {
-                            job.ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            received += count
-                            if (received > release.bytes) throw IOException("更新包大小超出声明")
-                            digest.update(buffer, 0, count)
-                            stream.write(buffer, 0, count)
-                            val percent = (100L * received / release.bytes).toInt()
-                            if (percent != lastProgress) {
-                                lastProgress = percent
-                                progress(percent)
-                            }
-                        }
-                    }
-                }
-            }
-            if (received != release.bytes || digest.digest().hex() != release.sha256) {
-                throw IOException("更新包不完整或 SHA-256 校验失败")
+            if (patch != null) {
+                reconstruct(installed, pending, staged, release.bytes, job)
+                if (hash(staged, job) != release.sha256) throw IOException("重建的更新包校验失败")
             }
             // Android's archive parser expects an APK filename on some SDK versions.
-            if (!pending.renameTo(apk)) throw IOException("无法保存更新安装包")
+            if (!staged.renameTo(apk)) throw IOException("无法保存更新安装包")
             try {
                 verifyPackage(context, apk, release)
             } catch (error: Exception) {
@@ -153,9 +147,83 @@ internal object AppUpdater {
             for (old in directory.listFiles().orEmpty()) {
                 if (old != apk && old.name.matches(Regex("update-[0-9]+\\.apk"))) old.delete()
             }
+            if (patch != null) pending.delete()
             apk
         } finally {
-            pending.delete()
+            if (patch != null) staged.delete()
+        }
+    }
+
+    private fun transfer(
+        request: Request, file: File, size: Long, sha256: String, job: CoroutineContext, progress: (Int) -> Unit
+    ) {
+        if (file.length() > size) file.delete()
+        var received = file.length()
+        var percent = (100L * received / size).toInt()
+        progress(percent)
+        if (received < size) {
+            val url = request.url.newBuilder().addQueryParameter("offset", received.toString()).build()
+            client.newCall(request.newBuilder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("下载更新失败（HTTP ${response.code}）")
+                val body = response.body ?: throw IOException("电脑端没有返回安装包")
+                if (body.contentLength() >= 0 && body.contentLength() != size - received) {
+                    throw IOException("更新下载长度不匹配，请重新检查版本")
+                }
+                FileOutputStream(file, true).buffered().use { output ->
+                    val buffer = ByteArray(128 * 1024)
+                    body.byteStream().use { input ->
+                        while (received < size) {
+                            job.ensureActive()
+                            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), size - received).toInt())
+                            if (count < 0) throw IOException("连接中断，再点下载可继续")
+                            output.write(buffer, 0, count)
+                            received += count
+                            val next = (100L * received / size).toInt()
+                            if (next != percent) {
+                                percent = next
+                                progress(percent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (hash(file, job) != sha256) {
+            file.delete()
+            throw IOException("下载内容校验失败，请重新下载")
+        }
+    }
+
+    internal fun reconstruct(base: File, patch: File, target: File, targetSize: Long, job: CoroutineContext) {
+        val buffer = ByteArray(128 * 1024)
+        RandomAccessFile(base, "r").use { source ->
+            DataInputStream(GZIPInputStream(patch.inputStream())).use { instructions ->
+                if (instructions.readInt() != 0x51415031) throw IOException("更新包格式无效")
+                target.outputStream().buffered().use { output ->
+                    var remaining = targetSize
+                    while (true) {
+                        val operation = instructions.readUnsignedByte()
+                        if (operation == 0) break
+                        if (operation !in 1..2) throw IOException("更新指令无效")
+                        val offset = if (operation == 2) instructions.readLong() else 0L
+                        var count = instructions.readInt()
+                        if (count <= 0 || count > remaining ||
+                            (operation == 2 && (offset < 0 || offset > source.length() - count))
+                        ) throw IOException("更新指令超出安装包")
+                        if (operation == 2) source.seek(offset)
+                        remaining -= count
+                        while (count > 0) {
+                            job.ensureActive()
+                            val length = minOf(buffer.size, count)
+                            if (operation == 2) source.readFully(buffer, 0, length)
+                            else instructions.readFully(buffer, 0, length)
+                            output.write(buffer, 0, length)
+                            count -= length
+                        }
+                    }
+                    if (remaining != 0L || instructions.read() != -1) throw IOException("更新包重建未完成")
+                }
+            }
         }
     }
 

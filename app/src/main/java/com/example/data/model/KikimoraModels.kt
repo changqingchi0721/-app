@@ -160,8 +160,13 @@ data class ConnectionConfig(
     val petScale: Float = 1.0f,
     val dragInteractionEnabled: Boolean = false,
     val stageSceneId: String = StageScene.BEDROOM.id,
-    val stageOutfit: StageOutfit = StageOutfit.MAID
-)
+    val stageOutfit: StageOutfit = StageOutfit.MAID,
+    val lanServerUrl: String = "",
+    val publicServerUrl: String = ""
+) {
+    val hasEndpoint: Boolean
+        get() = serverUrl.isNotBlank() || lanServerUrl.isNotBlank() || publicServerUrl.isNotBlank()
+}
 
 enum class ConnectionStatus {
     DEMO,

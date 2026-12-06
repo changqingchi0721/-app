@@ -22,6 +22,8 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
+        val LAN_SERVER_URL = stringPreferencesKey("lan_server_url")
+        val PUBLIC_SERVER_URL = stringPreferencesKey("public_server_url")
         val AUTH_TOKEN = stringPreferencesKey("auth_token")
         val USE_DEMO_MODE = booleanPreferencesKey("use_demo_mode")
         val AUTO_PLAY_VOICE = booleanPreferencesKey("auto_play_voice")
@@ -33,29 +35,34 @@ class SettingsRepository(private val context: Context) {
 
     val configFlow: Flow<ConnectionConfig> = context.kikimoraDataStore.data.map { prefs ->
         val url = prefs[Keys.SERVER_URL].orEmpty()
+        val lan = prefs[Keys.LAN_SERVER_URL] ?: url.takeIf { BackendRoutes.isLanAddress(it) }.orEmpty()
+        val remote = prefs[Keys.PUBLIC_SERVER_URL] ?: url.takeUnless { BackendRoutes.isLanAddress(it) }.orEmpty()
         val token = prefs[Keys.AUTH_TOKEN].orEmpty()
-        val useDemo = prefs[Keys.USE_DEMO_MODE] ?: url.isBlank()
+        val useDemo = prefs[Keys.USE_DEMO_MODE] ?: (lan.isBlank() && remote.isBlank())
         val autoPlay = prefs[Keys.AUTO_PLAY_VOICE] ?: true
         val petScale = (prefs[Keys.PET_SCALE] ?: 1.0f).coerceIn(0.65f, 1.35f)
         val dragEnabled = prefs[Keys.DRAG_INTERACTION_ENABLED] ?: false
         val stageSceneId = prefs[Keys.STAGE_SCENE] ?: StageScene.BEDROOM.id
         ConnectionConfig(
-            serverUrl = url,
+            serverUrl = "",
             token = token,
             useDemoMode = useDemo,
             autoPlayVoice = autoPlay,
             petScale = petScale,
             dragInteractionEnabled = dragEnabled,
             stageSceneId = stageSceneId,
-            stageOutfit = StageOutfit.fromId(prefs[Keys.STAGE_OUTFIT])
+            stageOutfit = StageOutfit.fromId(prefs[Keys.STAGE_OUTFIT]),
+            lanServerUrl = lan,
+            publicServerUrl = remote
         )
     }
 
-    suspend fun saveConnection(serverUrl: String, token: String, useDemoMode: Boolean) {
+    suspend fun saveConnection(config: ConnectionConfig) {
         context.kikimoraDataStore.edit { prefs ->
-            prefs[Keys.SERVER_URL] = serverUrl.trim().trimEnd('/')
-            prefs[Keys.AUTH_TOKEN] = token.trim()
-            prefs[Keys.USE_DEMO_MODE] = useDemoMode
+            prefs[Keys.LAN_SERVER_URL] = config.lanServerUrl
+            prefs[Keys.PUBLIC_SERVER_URL] = config.publicServerUrl
+            prefs[Keys.AUTH_TOKEN] = config.token
+            prefs[Keys.USE_DEMO_MODE] = config.useDemoMode
         }
     }
 

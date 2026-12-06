@@ -51,6 +51,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.PairingLinkParser
 import com.example.data.model.ConnectionConfig
+import com.example.data.BackendRoutes
 import com.example.data.model.PingResult
 import com.example.ui.theme.KikimoraColors
 
@@ -61,12 +62,13 @@ fun ConnectionSettingsDialog(
     pingResult: PingResult?,
     onDismiss: () -> Unit,
     onTestPing: (String, String) -> Unit,
-    onSave: (serverUrl: String, token: String, useDemoMode: Boolean) -> Unit
+    onSave: (lanUrl: String, publicUrl: String, token: String, useDemoMode: Boolean) -> Unit
 ) {
     val colors = KikimoraColors.current
     val clipboard = LocalClipboardManager.current
 
-    var serverUrl by remember(config.serverUrl) { mutableStateOf(config.serverUrl) }
+    var lanUrl by remember(config.lanServerUrl) { mutableStateOf(config.lanServerUrl) }
+    var publicUrl by remember(config.publicServerUrl) { mutableStateOf(config.publicServerUrl) }
     var token by remember(config.token) { mutableStateOf(config.token) }
     var useDemoMode by remember(config.useDemoMode) { mutableStateOf(config.useDemoMode) }
     var showToken by remember { mutableStateOf(false) }
@@ -142,7 +144,12 @@ fun ConnectionSettingsDialog(
                                 val clipText = clipboard.getText()?.text
                                 val parsed = PairingLinkParser.parse(clipText)
                                 if (parsed != null) {
-                                    serverUrl = parsed.serverUrl
+                                    if (parsed.token.isNotBlank() && parsed.token != token && token.isNotBlank()) {
+                                        lanUrl = ""
+                                        publicUrl = ""
+                                    }
+                                    if (BackendRoutes.isLanAddress(parsed.serverUrl)) lanUrl = parsed.serverUrl
+                                    else publicUrl = parsed.serverUrl
                                     if (parsed.token.isNotBlank()) token = parsed.token
                                     useDemoMode = false
                                     clipboardFeedback = "已成功导入地址${if (parsed.token.isNotBlank()) "与 Token" else ""}！"
@@ -193,19 +200,42 @@ fun ConnectionSettingsDialog(
                 )
 
                 OutlinedTextField(
-                    value = serverUrl,
+                    value = lanUrl,
                     onValueChange = {
-                        serverUrl = it
+                        lanUrl = it
                         if (it.isNotBlank()) useDemoMode = false
                     },
-                    label = { Text("服务器地址 (Server URL)") },
-                    placeholder = { Text("http://电脑IP:18783 或 https://…") },
+                    label = { Text("局域网地址") },
+                    placeholder = { Text("http://电脑的局域网 IP:18783") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("server_url_input")
+                        .testTag("lan_server_url_input")
+                )
+
+                OutlinedTextField(
+                    value = publicUrl,
+                    onValueChange = {
+                        publicUrl = it
+                        if (it.isNotBlank()) useDemoMode = false
+                    },
+                    label = { Text("公网 HTTPS 地址") },
+                    placeholder = { Text("https://…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth().testTag("public_server_url_input")
+                )
+                Text(
+                    text = when (config.serverUrl) {
+                        "" -> "在家优先连局域网，外出时自动改用公网。"
+                        config.lanServerUrl -> "当前通过局域网连接"
+                        else -> "当前通过公网连接"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.narrationText
                 )
 
                 OutlinedTextField(
@@ -240,9 +270,12 @@ fun ConnectionSettingsDialog(
                 )
 
                 // Ping Test Button + Result
+                val testUrl = if (config.serverUrl == config.lanServerUrl && config.serverUrl.isNotBlank()) {
+                    lanUrl.ifBlank { publicUrl }
+                } else publicUrl.ifBlank { lanUrl }
                 OutlinedButton(
-                    onClick = { onTestPing(serverUrl, token) },
-                    enabled = !isPinging && serverUrl.isNotBlank(),
+                    onClick = { onTestPing(testUrl, token) },
+                    enabled = !isPinging && testUrl.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, colors.cardBorder),
                     modifier = Modifier
@@ -333,7 +366,7 @@ fun ConnectionSettingsDialog(
                 }
 
                 Button(
-                    onClick = { onSave(serverUrl, token, useDemoMode) },
+                    onClick = { onSave(lanUrl, publicUrl, token, useDemoMode) },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.warmBrownTitle,
@@ -345,7 +378,7 @@ fun ConnectionSettingsDialog(
                         .testTag("save_connection_button")
                 ) {
                     Text(
-                        text = if (useDemoMode || serverUrl.isBlank()) "进入本地演示模式" else "保存并连接奇奇莫拉",
+                        text = if (useDemoMode || (lanUrl.isBlank() && publicUrl.isBlank())) "进入本地演示模式" else "保存并连接奇奇莫拉",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }

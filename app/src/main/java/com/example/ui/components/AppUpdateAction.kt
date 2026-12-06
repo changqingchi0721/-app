@@ -23,9 +23,9 @@ import kotlinx.coroutines.launch
 internal fun AppUpdateAction(baseUrl: String, token: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var release by remember(baseUrl, token) { mutableStateOf<AndroidRelease?>(null) }
-    var ready by remember(baseUrl, token) { mutableStateOf<File?>(null) }
-    var notice by remember(baseUrl, token) { mutableStateOf<String?>(null) }
+    var release by remember(token) { mutableStateOf<AndroidRelease?>(null) }
+    var ready by remember(token) { mutableStateOf<File?>(null) }
+    var notice by remember(token) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var percent by remember { mutableStateOf<Int?>(null) }
 
@@ -59,13 +59,18 @@ internal fun AppUpdateAction(baseUrl: String, token: String) {
                             }
                         } else {
                             release = AppUpdater.check(baseUrl, token)
-                            notice = release?.let { "发现 ${it.versionName}，可覆盖安装" }
+                            notice = release?.let {
+                                val mb = ((it.patch?.bytes ?: it.bytes) + 1_048_575L) / 1_048_576L
+                                "发现 ${it.versionName}，下载约 ${mb} MB，支持续传"
+                            }
                                 ?: "当前没有可用的新版本"
                         }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
-                        notice = error.localizedMessage ?: "更新失败，请稍后重试"
+                        notice = if (release != null && ready == null) {
+                            "下载未完成，再点「下载更新」可以继续。"
+                        } else error.localizedMessage ?: "更新失败，请稍后重试"
                     } finally {
                         percent = null
                         busy = false

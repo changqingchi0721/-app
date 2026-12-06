@@ -9,6 +9,7 @@ import com.example.audio.VoicePlaybackState
 import com.example.audio.VoicePlayer
 import com.example.audio.VoicePlayerManager
 import com.example.data.BackendApiClient
+import com.example.data.BackendRoutes
 import com.example.data.ApiBusinessException
 import com.example.data.CompanionBackendClient
 import com.example.data.DemoStreamStep
@@ -89,7 +90,7 @@ data class CompanionUiState(
         get() = StageScene.fromId(config.stageSceneId)
 
     val isUsingRealBackend: Boolean
-        get() = !config.useDemoMode && config.serverUrl.isNotBlank()
+        get() = !config.useDemoMode && config.hasEndpoint
 }
 
 class CompanionViewModel(
@@ -118,6 +119,9 @@ class CompanionViewModel(
     val uiState: StateFlow<CompanionUiState> = _uiState.asStateFlow()
 
     private var sseJob: Job? = null
+    private var routeJob: Job? = null
+    private var bootstrapJob: Job? = null
+    private val backendRoutes = BackendRoutes(application)
     private var historyVoiceRequest: Job? = null
     private var sseConnected: Boolean = false
     private var streamingBuffer = StringBuilder()
@@ -166,11 +170,10 @@ class CompanionViewModel(
                         isStageExpanded = !savedConfig.dragInteractionEnabled
                     )
                 }
-                if (savedConfig.useDemoMode || savedConfig.serverUrl.isBlank()) {
+                if (savedConfig.useDemoMode || !savedConfig.hasEndpoint) {
                     activateDemoMode()
-                } else {
-                    connectBackend(savedConfig)
                 }
+                backendRoutes.changes().collect { routeToBackend() }
             }
         }
     }
@@ -412,20 +415,15 @@ class CompanionViewModel(
     fun handleIncomingPairingLink(rawLink: String?): Boolean {
         val parsed = PairingLinkParser.parse(rawLink) ?: return false
         viewModelScope.launch {
-            val nextConfig = _uiState.value.config.copy(
-                serverUrl = parsed.serverUrl,
-                token = parsed.token,
-                useDemoMode = false
+            val old = _uiState.value.config
+            val token = parsed.token.ifBlank { old.token }
+            val keep = token == old.token
+            val lan = BackendRoutes.isLanAddress(parsed.serverUrl)
+            saveConnection(
+                if (lan) parsed.serverUrl else old.lanServerUrl.takeIf { keep }.orEmpty(),
+                if (!lan) parsed.serverUrl else old.publicServerUrl.takeIf { keep }.orEmpty(),
+                token, false
             )
-            settingsRepo.saveConnection(nextConfig.serverUrl, nextConfig.token, useDemoMode = false)
-            _uiState.update {
-                it.copy(
-                    config = it.config.copy(serverUrl = nextConfig.serverUrl, token = nextConfig.token, useDemoMode = false),
-                    isSettingsOpen = false,
-                    bannerNotice = "已从配对链接导入服务器配置，正在连接 V3…"
-                )
-            }
-            connectBackend(nextConfig)
         }
         return true
     }
@@ -433,40 +431,47 @@ class CompanionViewModel(
     fun testConnection(serverUrl: String, token: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isPinging = true, pingResult = null) }
-            val result = apiClient.ping(serverUrl, token)
+            val normalized = PairingLinkParser.normalizeServerUrl(serverUrl).orEmpty()
+            val result = if (BackendRoutes.isLanAddress(normalized) &&
+                (!backendRoutes.current().preferLan || !backendRoutes.verifyLan(normalized, token.trim()))
+            ) PingResult(false, 0, "未在当前 Wi-Fi 找到配对的电脑")
+            else apiClient.ping(normalized, token.trim())
             _uiState.update { it.copy(isPinging = false, pingResult = result) }
         }
     }
 
-    fun saveAndConnect(serverUrl: String, token: String, useDemoMode: Boolean) {
+    fun saveAndConnect(lanUrl: String, publicUrl: String, token: String, useDemoMode: Boolean) {
         viewModelScope.launch {
-            val cleanUrl = PairingLinkParser.normalizeServerUrl(serverUrl).orEmpty()
-            val effectiveDemo = useDemoMode || cleanUrl.isBlank()
-            val nextConfig = _uiState.value.config.copy(
-                serverUrl = cleanUrl,
-                token = token.trim(),
-                useDemoMode = effectiveDemo
-            )
-            settingsRepo.saveConnection(nextConfig.serverUrl, nextConfig.token, effectiveDemo)
-            _uiState.update {
-                it.copy(
-                    config = it.config.copy(serverUrl = cleanUrl, token = nextConfig.token, useDemoMode = effectiveDemo),
-                    isSettingsOpen = false,
-                    pingResult = null
-                )
+            val lan = PairingLinkParser.normalizeServerUrl(lanUrl).orEmpty()
+            val remote = PairingLinkParser.normalizeServerUrl(publicUrl).orEmpty()
+            if ((lanUrl.isNotBlank() && !BackendRoutes.isLanAddress(lan)) ||
+                (publicUrl.isNotBlank() && (!remote.startsWith("https://", ignoreCase = true) || BackendRoutes.isLanAddress(remote)))
+            ) {
+                _uiState.update { it.copy(pingResult = PingResult(false, 0, "请填写局域网 IP 或 .local 地址，以及公网 HTTPS 地址")) }
+                return@launch
             }
-            if (effectiveDemo) {
-                activateDemoMode("已切换至本地演示模式")
-            } else {
-                connectBackend(nextConfig)
-            }
+            saveConnection(lan, remote, token, useDemoMode)
         }
+    }
+
+    private suspend fun saveConnection(lan: String, remote: String, token: String, demo: Boolean) {
+        routeJob?.cancel()
+        bootstrapJob?.cancel()
+        sseJob?.cancel()
+        val config = _uiState.value.config.copy(
+            serverUrl = "", lanServerUrl = lan, publicServerUrl = remote, token = token.trim(),
+            useDemoMode = demo || (lan.isBlank() && remote.isBlank())
+        )
+        settingsRepo.saveConnection(config)
+        _uiState.update { it.copy(config = config, isSettingsOpen = false, pingResult = null) }
+        if (config.useDemoMode) activateDemoMode("已切换至本地演示模式") else routeToBackend()
     }
 
     fun retryBackendConnection() {
         val cfg = _uiState.value.config
-        if (cfg.serverUrl.isNotBlank()) {
-            connectBackend(cfg.copy(useDemoMode = false))
+        if (cfg.hasEndpoint) {
+            _uiState.update { it.copy(config = cfg.copy(useDemoMode = false)) }
+            routeToBackend(force = true)
         } else {
             openSettings()
         }
@@ -489,6 +494,10 @@ class CompanionViewModel(
         val previewImage = image?.previewUri?.toString() ?: overrideImageDataUrl
         val state = _uiState.value
         if ((trimmed.isEmpty() && effectiveImageDataUrl == null) || state.isSending || state.isSwitchingMode) return false
+        if (state.isUsingRealBackend && state.config.serverUrl.isBlank()) {
+            _uiState.update { it.copy(bannerNotice = "当前没有可用连接") }
+            return false
+        }
         historyVoiceRequest?.cancel()
         if (voicePlayer.state.value.activeMessageId?.startsWith("pet-interaction-") == true) {
             voicePlayer.stop()
@@ -677,6 +686,8 @@ class CompanionViewModel(
     }
 
     private fun activateDemoMode(notice: String? = null) {
+        routeJob?.cancel()
+        bootstrapJob?.cancel()
         sseJob?.cancel()
         sseConnected = false
         val payload = demoEngine.bootstrap(_uiState.value.mode)
@@ -692,12 +703,32 @@ class CompanionViewModel(
         }
     }
 
-    private fun connectBackend(config: ConnectionConfig) {
+    private fun routeToBackend(force: Boolean = false) {
+        val config = _uiState.value.config
+        if (config.useDemoMode || !config.hasEndpoint) return
+        routeJob?.cancel()
+        routeJob = viewModelScope.launch {
+            val selected = backendRoutes.select(config)
+            val previous = _uiState.value
+            if (!force && selected.isNotBlank() && selected == previous.config.serverUrl) return@launch
+            val next = previous.config.copy(serverUrl = selected)
+            _uiState.update { it.copy(config = next) }
+            if (selected.isBlank()) {
+                bootstrapJob?.cancel()
+                sseJob?.cancel()
+                _uiState.update { it.copy(connectionStatus = ConnectionStatus.OFFLINE,
+                    bannerNotice = "局域网未连到配对的电脑，请检查 Wi-Fi 或填写公网地址") }
+            } else connectBackend(next, keepPresentation = previous.config.serverUrl.isNotBlank())
+        }
+    }
+
+    private fun connectBackend(config: ConnectionConfig, keepPresentation: Boolean = false) {
+        bootstrapJob?.cancel()
         sseJob?.cancel()
         sseConnected = false
         _uiState.update { it.copy(connectionStatus = ConnectionStatus.CONNECTING) }
-        viewModelScope.launch {
-            val ok = syncBootstrap(config, mode = null, silent = false)
+        bootstrapJob = viewModelScope.launch {
+            val ok = syncBootstrap(config, mode = null, silent = false, keepPresentation = keepPresentation)
             if (ok) {
                 startSseLoop(config)
             }
@@ -707,13 +738,15 @@ class CompanionViewModel(
     private suspend fun syncBootstrap(
         config: ConnectionConfig,
         mode: AppMode?,
-        silent: Boolean
+        silent: Boolean,
+        keepPresentation: Boolean = silent
     ): Boolean {
         val generation = notebookGeneration
         val res = apiClient.bootstrap(config.serverUrl, config.token, mode)
         return res.fold(
             onSuccess = { payload ->
-                applyBootstrap(payload, updateNotebook = notebookGeneration == generation, preservePresentation = silent)
+                if (!stillOn(config)) return@fold false
+                applyBootstrap(payload, updateNotebook = notebookGeneration == generation, preservePresentation = keepPresentation)
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.CONNECTED,
@@ -723,6 +756,7 @@ class CompanionViewModel(
                 true
             },
             onFailure = { err ->
+                if (!stillOn(config)) return@fold false
                 _uiState.update {
                     it.copy(
                         connectionStatus = ConnectionStatus.OFFLINE,
@@ -748,6 +782,9 @@ class CompanionViewModel(
                     handleSseEvent(event)
                     if (event is SseEvent.Connected) {
                         retryDelayMs = 2000L
+                    } else if (event is SseEvent.Disconnected && config.serverUrl == config.lanServerUrl &&
+                        config.publicServerUrl.isNotBlank() && stillOn(config)) {
+                        routeToBackend()
                     }
                 }
                 if (!_uiState.value.isUsingRealBackend) break
