@@ -90,6 +90,9 @@ data class CompanionUiState(
     val stageScene: StageScene
         get() = StageScene.fromId(config.stageSceneId)
 
+    val isBedroomLightsOff: Boolean
+        get() = stageScene == StageScene.BEDROOM && config.bedroomLightsOff
+
     val isUsingRealBackend: Boolean
         get() = !config.useDemoMode && config.hasEndpoint
 }
@@ -149,7 +152,7 @@ class CompanionViewModel(
                         motion.activeActionId?.takeIf { motion.presentedActionRunId == motion.actionRunId }
                     PetMotionPhase.LANDING -> motion.activeActionId
                     PetMotionPhase.PICKED_UP, PetMotionPhase.AIRBORNE_DRAG ->
-                        motion.activeActionId?.takeIf { it == PetMotionController.ACTION_PICKUP }
+                        motion.activeActionId?.takeIf { PetMotionController.isPickupAction(it) }
                     PetMotionPhase.THROWN_FLIGHT -> PetMotionController.ACTION_AIRBORNE_LOOP
                     else -> null
                 }
@@ -268,6 +271,18 @@ class CompanionViewModel(
         viewModelScope.launch {
             settingsRepo.setStageSceneId(scene.id)
         }
+    }
+
+    fun setBedroomLightsOff(off: Boolean) {
+        if (_uiState.value.config.bedroomLightsOff == off) return
+        _uiState.update { it.copy(config = it.config.copy(bedroomLightsOff = off)) }
+        viewModelScope.launch {
+            settingsRepo.setBedroomLightsOff(off)
+        }
+    }
+
+    fun toggleBedroomLights() {
+        setBedroomLightsOff(!_uiState.value.config.bedroomLightsOff)
     }
 
     fun setDragInteractionEnabled(enabled: Boolean) {
@@ -504,7 +519,6 @@ class CompanionViewModel(
         if (voicePlayer.state.value.activeMessageId?.startsWith("pet-interaction-") == true) {
             voicePlayer.stop()
         }
-        replyActionJob?.cancel()
         petMotionController.clearReactionWhisper()
 
         val displayText = if (trimmed.isEmpty()) "（分享了一张照片）" else trimmed
@@ -897,21 +911,44 @@ class CompanionViewModel(
         }
     }
 
+    private var audioPollJob: Job? = null
+
     private fun refreshPendingAudio() {
         _uiState.value.messages.mapNotNull { it.audioStream }.filterNot { it.complete }.forEach(::refreshAudioTurn)
     }
 
     private fun refreshAudioTurn(audio: MobileAudioTurn) {
         val config = _uiState.value.config
-        viewModelScope.launch {
-            apiClient.fetchAudioTurn(config.serverUrl, config.token, audio.turnId)
-                .onSuccess { if (stillOn(config)) applyAudioTurn(it) }
-                .onFailure {
-                    if (it is ApiBusinessException && it.httpStatus == 404 && stillOn(config)) {
-                        val latest = _uiState.value.messages.firstNotNullOfOrNull { msg -> msg.audioStream?.takeIf { it.turnId == audio.turnId } }
-                        if (latest != null) applyAudioTurn(latest.copy(complete = true))
+        audioPollJob?.cancel()
+        audioPollJob = viewModelScope.launch {
+            repeat(15) { attempt ->
+                if (attempt > 0) delay(1800L)
+                if (!stillOn(config)) return@launch
+                val current = _uiState.value.messages.firstNotNullOfOrNull { msg ->
+                    msg.audioStream?.takeIf { it.turnId == audio.turnId }
+                } ?: return@launch
+                if (current.complete) return@launch
+                var stopPolling = false
+                apiClient.fetchAudioTurn(config.serverUrl, config.token, audio.turnId)
+                    .onSuccess { fetched ->
+                        if (!stillOn(config)) {
+                            stopPolling = true
+                        } else {
+                            applyAudioTurn(fetched)
+                            if (fetched.complete) stopPolling = true
+                        }
                     }
-                }
+                    .onFailure { err ->
+                        if (err is ApiBusinessException && err.httpStatus == 404 && stillOn(config)) {
+                            val latest = _uiState.value.messages.firstNotNullOfOrNull { msg ->
+                                msg.audioStream?.takeIf { it.turnId == audio.turnId }
+                            }
+                            if (latest != null) applyAudioTurn(latest.copy(complete = true))
+                            stopPolling = true
+                        }
+                    }
+                if (stopPolling) return@launch
+            }
         }
     }
 
@@ -975,7 +1012,8 @@ class CompanionViewModel(
                 text = text,
                 imageB64 = imageB64,
                 tts = true,
-                audioTiming = syncStageAudio
+                audioTiming = syncStageAudio,
+                outfit = cfg.stageOutfit
             ).onSuccess { turn ->
                 AppDiagnostics.record(AppDiagnostics.Event.REPLY_FINAL)
                 streamingBuffer.clear()
@@ -1000,6 +1038,7 @@ class CompanionViewModel(
                         isSending = false
                     )
                 }
+                turn.stageScene?.let(::setStageScene)
                 petMotionController.applyReplyExpression(replyMsg.mood, replyMsg.blush)
                 maybeAutoPlay(replyMsg, syncStageAudio)
                 presentReplyActions(replyMsg, syncStageAudio)
@@ -1019,22 +1058,90 @@ class CompanionViewModel(
     }
 
     private fun presentReplyActions(reply: ChatMessage, syncStageAudio: Boolean) {
-        if (reply.actionSequence.isEmpty()) return
-        if (!syncStageAudio || !_uiState.value.config.autoPlayVoice || !reply.canPlayAudio) {
-            petMotionController.enqueueReplyActions(reply.turnId, reply.actionSequence)
-            return
-        }
-        replyActionJob?.cancel()
+        val outfit = _uiState.value.activeOutfit
+        val plan = buildReplyActionPlan(reply, outfit)
+        if (plan.isEmpty()) return
+
+        val previousStart = replyActionJob
+        val waitForVoice = syncStageAudio && _uiState.value.config.autoPlayVoice && reply.canPlayAudio
         replyActionJob = viewModelScope.launch {
-            // Let full-stage gestures start with the spoken reply when its first clip is ready.
-            withTimeoutOrNull(9000L) {
-                voicePlayer.state.first {
-                    (it.activeMessageId == reply.id && it.isPlaying) || it.failedMessageId == reply.id
+            previousStart?.join()
+            if (waitForVoice) {
+                withTimeoutOrNull(1500L) {
+                    voicePlayer.state.first {
+                        (it.activeMessageId == reply.id && it.isPlaying) || it.failedMessageId == reply.id
+                    }
                 }
             }
-            if (_uiState.value.latestPetReply?.id == reply.id && !_uiState.value.isSending) {
-                petMotionController.enqueueReplyActions(reply.turnId, reply.actionSequence)
+            petMotionController.enqueueReplyActions(reply.turnId, plan)
+        }
+    }
+
+    private fun buildReplyActionPlan(reply: ChatMessage, outfit: StageOutfit): List<String> {
+        val maxActions = 4
+        val plan = mutableListOf<String>()
+        val seenKeys = mutableSetOf<String>()
+
+        fun tryAdd(candidate: String): Boolean {
+            val trimmed = candidate.trim()
+            if (trimmed.isEmpty()) return false
+            val resolved = petAssetProvider.resolveAction(outfit, trimmed)
+            val key = resolved?.actionId?.lowercase() ?: trimmed.lowercase()
+            if (!seenKeys.add(key)) return false
+            plan.add(trimmed)
+            return true
+        }
+
+        for (action in reply.actionSequence) {
+            if (plan.size >= maxActions) break
+            tryAdd(action)
+        }
+
+        if (plan.isNotEmpty()) {
+            val speechCount = reply.segments.count { it.kind == SegmentKind.SPEECH }
+            val totalReadingMs = reply.segments.sumOf { it.readingDurationMs }
+            val targetCount = when {
+                speechCount >= 3 || totalReadingMs >= 16_000L -> 3
+                speechCount >= 2 || totalReadingMs >= 9_500L -> 2
+                else -> 1
+            }.coerceAtMost(maxActions)
+            if (plan.size < targetCount) {
+                for (candidate in moodAccompanimentPool(reply.mood, reply.blush, outfit)) {
+                    if (plan.size >= targetCount) break
+                    if (petAssetProvider.resolveAction(outfit, candidate) != null) {
+                        tryAdd(candidate)
+                    }
+                }
             }
+        }
+        return plan
+    }
+
+    private fun moodAccompanimentPool(mood: String, blush: Boolean, outfit: StageOutfit): List<String> {
+        val emotion = mood.trim().lowercase()
+        if (outfit == StageOutfit.CASUAL) {
+            if (blush) return listOf("casual_poke_cheek_shy", "casual_shy_hold_clothes", "casual_poke_cheek", "casual_gentle_blush_idle")
+            return when (emotion) {
+                "happy", "smile" -> listOf("casual_happy_wave", "casual_breeze", "casual_pat_head", "casual_touch_ear")
+                "shy", "blush" -> listOf("casual_poke_cheek_shy", "casual_shy_hold_clothes", "casual_poke_cheek", "casual_blush_avert_gaze")
+                "playful" -> listOf("casual_poke_chest", "casual_touch_ear", "casual_touch_tail", "casual_happy_wave")
+                "curious" -> listOf("casual_touch_ear", "casual_pat_head", "casual_gentle_idle", "casual_breeze")
+                "sleepy" -> listOf("casual_stretch", "casual_sleepy_idle", "casual_gentle_idle", "casual_calm_idle_2")
+                "lonely" -> listOf("casual_gentle_idle", "casual_blush_to_calm", "casual_shy_hold_clothes", "casual_happy_wave")
+                else -> listOf("casual_breeze", "casual_happy_wave", "casual_gentle_idle", "casual_tidy_clothes")
+            }
+        }
+        if (blush) {
+            return listOf("cheek_blush", "shy_fidget", "cover_face_peek", "blush_fidget", "cute_head_tilt")
+        }
+        return when (emotion) {
+            "happy", "smile" -> listOf("happy_sway", "cute_head_tilt", "heart_hands", "ear_wiggle", "soft_wave")
+            "shy", "blush" -> listOf("cheek_blush", "shy_fidget", "cover_face_peek", "blush_fidget", "lean_clingy")
+            "playful" -> listOf("paw_gesture", "ear_wiggle", "cute_head_tilt", "happy_jump", "tail_swish")
+            "curious" -> listOf("cute_head_tilt", "ear_twitch", "shake_ears", "lean_clingy", "soft_wave")
+            "sleepy" -> listOf("stretch_lazy", "sleepy_ears", "doze_nod", "lean_clingy")
+            "lonely" -> listOf("lonely_down", "lean_clingy", "shy_guard", "soft_wave")
+            else -> listOf("soft_wave", "cute_head_tilt", "lean_clingy", "happy_sway", "ear_wiggle")
         }
     }
 
@@ -1119,6 +1226,7 @@ class CompanionViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        audioPollJob?.cancel()
         sseJob?.cancel()
         voicePlayer.release()
     }

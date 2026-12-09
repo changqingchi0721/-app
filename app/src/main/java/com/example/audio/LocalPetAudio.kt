@@ -21,7 +21,7 @@ enum class DemoVoiceLine(val speech: String, val resourceId: Int) {
 object LocalPetAudio {
     private val demoResources = DemoVoiceLine.entries.map { it.resourceId }.toSet()
     private val prefix = "android.resource://${BuildConfig.APPLICATION_ID}/"
-    private val interactionPath = Regex("raw/pet_voice_[a-z_]+_[0-9]{2}")
+    private val interactionPath = Regex("raw/pet_voice_[a-z][a-z0-9_]*_[0-9]{2}")
 
     fun url(resourceId: Int): String = prefix + resourceId
 

@@ -11,6 +11,7 @@ import com.example.pet.PetBodyPart
 import com.example.pet.PetCanvasSpec
 import com.example.pet.PetFrameRef
 import com.example.pet.PetHitZone
+import com.example.pet.PetLoopMode
 import com.example.pet.PetMotionController
 import com.example.pet.PetMotionPhase
 import com.example.pet.PetVisualSprite
@@ -27,7 +28,7 @@ import org.junit.Test
  */
 class PetMotionControllerUnitTest {
 
-    private class FakePetAssetProvider : PetAssetProvider {
+    private class FakePetAssetProvider(private val casualPickups: Set<String> = emptySet()) : PetAssetProvider {
         private val canvas = PetCanvasSpec(2894, 4093, 0.5f, 1.0f)
         private val zones = listOf(
             PetHitZone(PetBodyPart.EARS, 0.34f, 0.035f, 0.29f, 0.088f),
@@ -49,7 +50,14 @@ class PetMotionControllerUnitTest {
             isPlaceholder = true
         )
 
-        override fun resolveAction(outfit: StageOutfit, actionId: String): PetActionClip? = null
+        override fun resolveAction(outfit: StageOutfit, actionId: String): PetActionClip? {
+            if (outfit != StageOutfit.CASUAL || actionId.removeSuffix("_loop") !in casualPickups) return null
+            val loopMode = if (actionId.endsWith("_loop")) PetLoopMode.LOOP else PetLoopMode.NONE
+            return PetActionClip(actionId, listOf(PetFrameRef.DrawableResRef(0)), loopMode = loopMode)
+        }
+
+        override fun blushesAfter(actionId: String, outfit: StageOutfit): Boolean =
+            outfit == StageOutfit.CASUAL && actionId == "casual_drag_cover_face"
         override fun getHitZones(outfit: StageOutfit): List<PetHitZone> = zones
         override fun hitTest(outfit: StageOutfit, normalizedX: Float, normalizedY: Float): PetHitZone? =
             zones.firstOrNull { it.containsNormalized(normalizedX, normalizedY) }
@@ -57,7 +65,42 @@ class PetMotionControllerUnitTest {
         override fun getCanvasSpec(outfit: StageOutfit): PetCanvasSpec = canvas
         override fun getDecodedBitmap(frame: PetFrameRef): ImageBitmap? = null
         override suspend fun preloadCommonAssets() = Unit
-        override fun hasExternalManifest(): Boolean = false
+        override fun hasExternalManifest(): Boolean = casualPickups.isNotEmpty()
+    }
+
+    @Test
+    fun `casual drag chooses both matched pairs and blushes on cover-face release`() {
+        val outfit = StageOutfit.CASUAL
+        val pickups = setOf("casual_drag_cover_face", "casual_drag_sleeves")
+        val controller = PetMotionController(FakePetAssetProvider(pickups), kotlin.random.Random(17))
+        controller.updateBounds(500f, 700f, 100f, 200f)
+        val seen = mutableSetOf<String>()
+        repeat(16) {
+            controller.onGrabStart(outfit)
+            val start = requireNotNull(controller.state.value.activeActionId)
+            val runId = controller.state.value.actionRunId
+            assertTrue(start in pickups)
+            assertTrue(PetMotionController.isPickupAction(start))
+            seen.add(start)
+            controller.onDragTo(-20f, 700f, outfit)
+            assertEquals(start, controller.state.value.activeActionId)
+            assertEquals(0f, controller.state.value.offsetX, 0.01f)
+            assertEquals(500f, controller.state.value.offsetY, 0.01f)
+
+            controller.finishPickup(runId - 1)
+            assertEquals(start, controller.state.value.activeActionId)
+            controller.finishPickup(runId)
+            assertEquals(start + "_loop", controller.state.value.activeActionId)
+            assertFalse(PetMotionController.isPickupAction(controller.state.value.activeActionId))
+
+            controller.onDragRelease(2200f, 0f, outfit)
+            val phase = if (start == "casual_drag_cover_face") PetMotionPhase.BLUSH_IDLE else PetMotionPhase.IDLE
+            assertEquals(phase, controller.state.value.motionPhase)
+            assertNull(controller.state.value.activeActionId)
+            controller.finishPickup(runId)
+            assertEquals(phase, controller.state.value.motionPhase)
+        }
+        assertEquals(pickups, seen)
     }
 
     @Test
@@ -214,6 +257,42 @@ class PetMotionControllerUnitTest {
 
         controller.finishReactionOrAction()
         assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
+    }
+
+    @Test
+    fun `reply clips use one full cycle for every loop mode`() {
+        val frames = (1..4).map { PetFrameRef.DrawableResRef(it) }
+        val clip = PetActionClip("reply", frames)
+        assertEquals(4, clip.cycleFrameCount)
+        assertEquals(4, clip.copy(loopMode = PetLoopMode.LOOP).cycleFrameCount)
+        assertEquals(6, clip.copy(loopMode = PetLoopMode.PING_PONG).cycleFrameCount)
+        assertEquals(1, clip.copy(frames = frames.take(1), loopMode = PetLoopMode.PING_PONG).cycleFrameCount)
+    }
+
+    @Test
+    fun `new replies and stale callbacks leave the current action running`() {
+        val controller = PetMotionController(FakePetAssetProvider())
+        controller.enqueueReplyActions("turn-multi", listOf("greet", "curtsy"))
+        val first = controller.state.value
+        controller.applyReplyExpression("gentle", true)
+        controller.enqueueReplyActions("turn-later", listOf("wave"))
+
+        assertEquals("greet", controller.state.value.activeActionId)
+        assertEquals(first.actionRunId, controller.state.value.actionRunId)
+        assertEquals(first.expressionId, controller.state.value.expressionId)
+        assertEquals("curtsy", controller.state.value.upcomingReplyActionId)
+        assertEquals(listOf("curtsy", "wave"), controller.state.value.pendingReplyActions)
+
+        controller.finishReactionOrAction(runId = first.actionRunId)
+        val second = controller.state.value
+        assertEquals("curtsy", second.activeActionId)
+        assertEquals("wave", second.upcomingReplyActionId)
+        controller.finishReactionOrAction(runId = first.actionRunId)
+        assertEquals(second, controller.state.value)
+
+        controller.finishReactionOrAction(runId = second.actionRunId)
+        assertEquals("wave", controller.state.value.activeActionId)
+        assertNull(controller.state.value.upcomingReplyActionId)
     }
 
     @Test

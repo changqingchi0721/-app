@@ -160,6 +160,7 @@ data class ConnectionConfig(
     val petScale: Float = 1.0f,
     val dragInteractionEnabled: Boolean = false,
     val stageSceneId: String = StageScene.BEDROOM.id,
+    val bedroomLightsOff: Boolean = false,
     val stageOutfit: StageOutfit = StageOutfit.MAID,
     val lanServerUrl: String = "",
     val publicServerUrl: String = ""
@@ -197,7 +198,8 @@ data class ChatTurnResponse(
     val message: ChatMessage,
     val mode: AppMode? = null,
     val statePatch: Map<String, Any?> = emptyMap(),
-    val fullState: KikimoraStatusState? = null
+    val fullState: KikimoraStatusState? = null,
+    val stageScene: StageScene? = null
 )
 
 data class ControlResponse(

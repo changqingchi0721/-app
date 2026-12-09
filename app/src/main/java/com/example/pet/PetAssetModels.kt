@@ -85,6 +85,13 @@ data class PetActionClip(
 ) {
     val durationMs: Long
         get() = kotlin.math.ceil(frames.size * 1000.0 / fps).toLong()
+
+    val cycleFrameCount: Int
+        get() = if (loopMode == PetLoopMode.PING_PONG && frames.size > 1) {
+            (frames.size - 1) * 2
+        } else {
+            frames.size
+        }
 }
 
 data class PetVisualSprite(
@@ -102,7 +109,12 @@ data class PetOutfitManifest(
     val canvas: PetCanvasSpec,
     val expressions: Map<String, PetFrameRef.AssetPathRef>,
     val actions: Map<String, PetActionClip>,
-    val hitZones: List<PetHitZone>
+    val hitZones: List<PetHitZone>,
+    val actionFallbacks: Map<String, String> = emptyMap(),
+    val interactionPools: Map<String, List<String>> = emptyMap(),
+    val blushAfterActions: Set<String>? = null,
+    val blushIdlePool: Map<String, Double>? = null,
+    val idlePool: Map<String, Double> = emptyMap()
 )
 
 data class PetAssetManifest(
@@ -136,6 +148,16 @@ object PetManifestParser {
                 }
             }
         }
+
+        fun actionIds(array: JSONArray?): List<String> =
+            if (array == null) emptyList() else List(array.length()) { array.optString(it) }.filter { it.isNotBlank() }
+
+        fun interactionPools(obj: JSONObject?): Map<String, List<String>> =
+            obj?.keys()?.asSequence()?.associateWith { actionIds(obj.optJSONArray(it)) }.orEmpty()
+
+        fun weightedPool(obj: JSONObject?): Map<String, Double> =
+            obj?.keys()?.asSequence()?.associateWith { obj.optDouble(it, 1.0) }
+                ?.filterValues { it.isFinite() && it > 0 }.orEmpty()
 
         val outfits = linkedMapOf<String, PetOutfitManifest>()
         val outfitsArr = root.optJSONArray("outfits") ?: JSONArray()
@@ -171,7 +193,7 @@ object PetManifestParser {
                     val actId = keys.next().trim().lowercase()
                     val item = actObj.optJSONObject(actId) ?: continue
                     val fps = (item.optDouble("fps", 24.0).takeIf { it.isFinite() } ?: 24.0).coerceIn(1.0, 60.0)
-                    val loop = PetLoopMode.fromString(item.optString("loop"))
+                    val loop = PetLoopMode.fromString(item.optString("loop_mode", item.optString("loop")))
                     val frames = mutableListOf<PetFrameRef>()
                     val framesArr = item.optJSONArray("frames")
                     if (framesArr != null) {
@@ -190,7 +212,7 @@ object PetManifestParser {
                     if (actId.isNotBlank() && frames.isNotEmpty()) {
                         actionMap[actId] = PetActionClip(
                             actionId = actId,
-                            frames = frames,
+                            frames = frames.take(item.optInt("playback_frame_count", frames.size).coerceIn(1, frames.size)),
                             fps = fps,
                             loopMode = loop
                         )
@@ -231,24 +253,19 @@ object PetManifestParser {
                 canvas = canvas,
                 expressions = exprMap,
                 actions = actionMap,
-                hitZones = hitZones
+                hitZones = hitZones,
+                actionFallbacks = o.optJSONObject("action_fallbacks")?.let { fallbacks ->
+                    fallbacks.keys().asSequence().associateWith { fallbacks.getString(it) }
+                }.orEmpty(),
+                interactionPools = interactionPools(o.optJSONObject("interaction_pools")),
+                blushAfterActions = o.optJSONArray("blush_after_actions")?.let { actionIds(it).toSet() },
+                blushIdlePool = o.optJSONObject("blush_idle_pool")?.let(::weightedPool),
+                idlePool = weightedPool(o.optJSONObject("idle_pool"))
             )
         }
 
-        fun actionIds(array: JSONArray?): List<String> =
-            if (array == null) emptyList() else List(array.length()) { array.optString(it) }.filter { it.isNotBlank() }
-
-        val interactionPools = mutableMapOf("body" to actionIds(root.optJSONArray("fallback_interactions")))
-        root.optJSONObject("interaction_pools")?.let { pools ->
-            for (part in pools.keys()) interactionPools[part] = actionIds(pools.optJSONArray(part))
-        }
-        val blushIdlePool = linkedMapOf<String, Double>()
-        root.optJSONObject("blush_idle_pool")?.let { pool ->
-            for (key in pool.keys()) {
-                val weight = pool.optDouble(key, 1.0)
-                if (weight.isFinite() && weight > 0) blushIdlePool[key] = weight
-            }
-        }
+        val interactionPools = mapOf("body" to actionIds(root.optJSONArray("fallback_interactions"))) +
+            interactionPools(root.optJSONObject("interaction_pools"))
         return PetAssetManifest(
             version = version,
             defaultCanvas = defaultCanvas,
@@ -256,7 +273,7 @@ object PetManifestParser {
             outfits = outfits,
             interactionPools = interactionPools,
             blushAfterActions = actionIds(root.optJSONArray("blush_after_actions")).toSet(),
-            blushIdlePool = blushIdlePool
+            blushIdlePool = weightedPool(root.optJSONObject("blush_idle_pool"))
         )
     }
 

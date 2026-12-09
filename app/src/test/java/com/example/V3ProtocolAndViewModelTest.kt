@@ -73,6 +73,13 @@ class V3ProtocolAndViewModelTest {
     }
 
     @Test
+    fun `mobile chat body carries the current outfit`() {
+        val body = BackendApiClient.buildChatRequestBody("hello", null, outfit = StageOutfit.CASUAL)
+        assertEquals("casual", body.getString("outfit"))
+        assertEquals("maid", BackendApiClient.buildChatRequestBody("hello", null).getString("outfit"))
+    }
+
+    @Test
     fun `typed demo replies and head reactions use playable local audio`() = runTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val player = FakeVoicePlayer()
@@ -506,6 +513,38 @@ class V3ProtocolAndViewModelTest {
     }
 
     @Test
+    fun `chat reply stage_scene switches stage automatically and bedroom lights apply only in bedroom`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val backend = FakeV3Backend()
+        val vm = CompanionViewModel(app, backend, FakeVoicePlayer(), AssetManagerPetAssetProvider(app), autoInitialize = false)
+        val config = ConnectionConfig("https://v3.example.com", "", useDemoMode = false)
+        vm.configureForTest(config)
+        advanceUntilIdle()
+
+        assertEquals(StageScene.BEDROOM, vm.uiState.value.stageScene)
+        assertFalse(vm.uiState.value.isBedroomLightsOff)
+        vm.toggleBedroomLights()
+        assertTrue(vm.uiState.value.isBedroomLightsOff)
+
+        val turn = BackendApiClient.parseChatTurnData(JSONObject("""{
+            "turn_id":"ent_scene_1","reply_text":"水放好了。","stage_scene":"bathroom",
+            "segments":[{"kind":"speech","text":"水放好了。"}]
+        }"""), config.serverUrl, "")
+        assertEquals(StageScene.BATHROOM, turn.stageScene)
+        backend.nextChatDeferred = CompletableDeferred(Result.success(turn))
+        assertTrue(vm.sendMessage("去泡澡", syncStageAudio = false))
+        advanceUntilIdle()
+
+        assertEquals(StageScene.BATHROOM, vm.uiState.value.stageScene)
+        assertFalse(vm.uiState.value.isBedroomLightsOff)
+
+        vm.setStageScene(StageScene.BEDROOM)
+        assertTrue(vm.uiState.value.isBedroomLightsOff)
+        vm.toggleBedroomLights()
+        assertFalse(vm.uiState.value.isBedroomLightsOff)
+    }
+
+    @Test
     fun `progressive audio retains final text and recovers its ordered snapshot on reconnect`() = runTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val backend = FakeV3Backend()
@@ -691,7 +730,8 @@ class V3ProtocolAndViewModelTest {
             text: String,
             imageB64: String?,
             tts: Boolean,
-            audioTiming: Boolean
+            audioTiming: Boolean,
+            outfit: StageOutfit
         ): Result<ChatTurnResponse> {
             return nextChatDeferred?.await()
                 ?: Result.failure(ApiBusinessException("No stub reply configured"))

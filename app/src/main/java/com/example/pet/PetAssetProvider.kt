@@ -30,8 +30,9 @@ interface PetAssetProvider {
     fun getHitZones(outfit: StageOutfit): List<PetHitZone>
     fun hitTest(outfit: StageOutfit, normalizedX: Float, normalizedY: Float): PetHitZone?
     fun chooseInteraction(outfit: StageOutfit, hit: PetHitZone?): String? = hit?.reactionActionId
-    fun blushesAfter(actionId: String): Boolean = false
+    fun blushesAfter(actionId: String, outfit: StageOutfit = StageOutfit.MAID): Boolean = false
     fun chooseBlushIdle(outfit: StageOutfit): String? = null
+    fun chooseIdle(outfit: StageOutfit, previous: String?): String? = null
     fun getCanvasSpec(outfit: StageOutfit): PetCanvasSpec
     fun getDecodedBitmap(frame: PetFrameRef): ImageBitmap?
     fun getCachedBitmap(frame: PetFrameRef): ImageBitmap? = null
@@ -132,13 +133,18 @@ class AssetManagerPetAssetProvider(
     override fun resolveAction(outfit: StageOutfit, actionId: String): PetActionClip? {
         val rawKey = actionId.trim().lowercase()
         if (rawKey.isBlank()) return null
-        val mappedId = manifest?.actionAliases?.get(rawKey)?.lowercase() ?: rawKey
+        val outfitEntry = manifest?.outfits?.get(outfit.id) ?: return null
+        val mappedId = manifest.actionAliases[rawKey]?.lowercase() ?: rawKey
+        val actions = outfitEntry.actions
+        val clip = (
+            if (outfit == StageOutfit.CASUAL) actions[rawKey] ?: actions[mappedId]
+            else actions[mappedId] ?: actions[rawKey]
+        ) ?: actions[outfitEntry.actionFallbacks[rawKey] ?: outfitEntry.actionFallbacks[mappedId]]
+            ?: return null
         return synchronized(validatedActions) {
-            val cacheKey = outfit to mappedId
+            val cacheKey = outfit to clip.actionId
             if (validatedActions.containsKey(cacheKey)) return@synchronized validatedActions[cacheKey]
-            val actions = manifest?.outfits?.get(outfit.id)?.actions
-            val clip = actions?.get(mappedId) ?: actions?.get(rawKey)
-            val validated = clip?.let { action ->
+            val validated = clip.let { action ->
                 val existing = action.frames.distinct().filter { ref ->
                     ref !is PetFrameRef.AssetPathRef || assetExists(ref.assetPath)
                 }.toSet()
@@ -151,20 +157,35 @@ class AssetManagerPetAssetProvider(
     }
 
     override fun chooseInteraction(outfit: StageOutfit, hit: PetHitZone?): String? {
-        val candidates = manifest?.interactionPools?.get(hit?.part?.id ?: "body").orEmpty()
-        if (candidates.isEmpty()) return hit?.reactionActionId
-        val available = candidates.filter { resolveAction(outfit, it) != null }
-        return available.ifEmpty { candidates }.random()
+        val part = hit?.part?.id ?: "body"
+        val pools = if (outfit == StageOutfit.CASUAL) manifest?.outfits?.get(outfit.id)?.interactionPools
+                    else manifest?.interactionPools
+        val candidates = pools?.get(part) ?: listOfNotNull(hit?.reactionActionId)
+        return candidates.filter { resolveAction(outfit, it) != null }.randomOrNull()
     }
 
-    override fun blushesAfter(actionId: String): Boolean {
+    override fun blushesAfter(actionId: String, outfit: StageOutfit): Boolean {
+        manifest?.outfits?.get(outfit.id)?.blushAfterActions?.let { actions ->
+            return resolveAction(outfit, actionId)?.actionId in actions
+        }
         val key = actionId.trim().lowercase()
         val canonical = manifest?.actionAliases?.get(key) ?: key
         return canonical in manifest?.blushAfterActions.orEmpty()
     }
 
     override fun chooseBlushIdle(outfit: StageOutfit): String? {
-        val available = manifest?.blushIdlePool.orEmpty().filterKeys { resolveAction(outfit, it) != null }
+        val pool = if (outfit == StageOutfit.CASUAL) manifest?.outfits?.get(outfit.id)?.blushIdlePool
+                   else manifest?.blushIdlePool
+        return chooseWeightedAction(outfit, pool.orEmpty())
+    }
+
+    override fun chooseIdle(outfit: StageOutfit, previous: String?): String? {
+        val pool = manifest?.outfits?.get(outfit.id)?.idlePool.orEmpty()
+        return chooseWeightedAction(outfit, pool - previous.orEmpty())
+    }
+
+    private fun chooseWeightedAction(outfit: StageOutfit, pool: Map<String, Double>): String? {
+        val available = pool.filterKeys { resolveAction(outfit, it) != null }
         if (available.isEmpty()) return null
         var value = Random.nextDouble(available.values.sum())
         for ((action, weight) in available) {

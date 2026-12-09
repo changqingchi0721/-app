@@ -87,17 +87,36 @@ fun InteractivePetOverlay(
     }
     val colors = KikimoraColors.current
     val density = LocalDensity.current
-    val currentOutfit by rememberUpdatedState(outfit)
+    val replyOutfit = remember(petState.actionRunId) { outfit }
+    val displayOutfit = if (petState.motionPhase == PetMotionPhase.REPLY_ACTION) replyOutfit else outfit
+    val currentOutfit by rememberUpdatedState(displayOutfit)
     var spriteCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-    val canvasSpec = remember(outfit) { assetProvider.getCanvasSpec(outfit) }
+    val canvasSpec = remember(displayOutfit) { assetProvider.getCanvasSpec(displayOutfit) }
+    var casualIdle by remember(outfit) { mutableStateOf("casual_calm_idle") }
+    LaunchedEffect(outfit, petState.motionPhase) {
+        if (outfit == StageOutfit.CASUAL && petState.motionPhase == PetMotionPhase.IDLE) {
+            while (true) {
+                delay(kotlin.random.Random.nextLong(18_000L, 32_001L))
+                casualIdle = assetProvider.chooseIdle(outfit, casualIdle) ?: "casual_calm_idle"
+            }
+        }
+    }
 
     LaunchedEffect(petState.activeActionId, petState.actionRunId, outfit) {
-        if (petState.activeActionId == PetMotionController.ACTION_PICKUP) {
-            val intro = assetProvider.resolveAction(outfit, PetMotionController.ACTION_PICKUP)
+        val pickup = petState.activeActionId ?: return@LaunchedEffect
+        if (PetMotionController.isPickupAction(pickup) && petState.isUserInteracting) {
+            val runId = petState.actionRunId
+            val intro = assetProvider.resolveAction(outfit, pickup)
             if (intro != null) delay(intro.durationMs + 250L)
-            controller.finishPickup()
+            controller.finishPickup(runId)
         }
+    }
+
+    LaunchedEffect(petState.upcomingReplyActionId, outfit) {
+        val nextId = petState.upcomingReplyActionId ?: return@LaunchedEffect
+        val nextClip = assetProvider.resolveAction(outfit, nextId) ?: return@LaunchedEffect
+        assetProvider.preloadFrames(nextClip.frames, 0, 10)
     }
 
     val blushHasStarted = petState.activeActionId == null || petState.presentedActionRunId == petState.actionRunId
@@ -105,13 +124,11 @@ fun InteractivePetOverlay(
         if (petState.motionPhase == PetMotionPhase.BLUSH_IDLE) {
             // The guard also allows the state to expire if a frame cannot be displayed.
             delay(petState.blushIdleMs + if (blushHasStarted) 0L else 1000L)
-            controller.finishBlushIdle()
+            controller.finishBlushIdle(currentOutfit)
         }
     }
 
-    val replyFramePresented = petState.motionPhase == PetMotionPhase.REPLY_ACTION &&
-        petState.presentedActionRunId == petState.actionRunId
-    LaunchedEffect(petState.motionPhase, petState.actionRunId, replyFramePresented) {
+    LaunchedEffect(displayOutfit, petState.motionPhase, petState.actionRunId) {
         when (petState.motionPhase) {
             PetMotionPhase.THROWN_FLIGHT -> {
                 var lastNanos = withFrameNanos { it }
@@ -123,7 +140,8 @@ fun InteractivePetOverlay(
                     if (!stillFlying) break
                 }
             }
-            PetMotionPhase.LANDING, PetMotionPhase.PART_REACTION, PetMotionPhase.REPLY_ACTION -> {
+            PetMotionPhase.LANDING, PetMotionPhase.PART_REACTION, PetMotionPhase.REPLY_ACTION,
+            PetMotionPhase.BLUSH_TRANSITION -> {
                 val phase = petState.motionPhase
                 val fallbackMs = when (phase) {
                     PetMotionPhase.LANDING -> 240L
@@ -131,15 +149,13 @@ fun InteractivePetOverlay(
                     else -> 1250L
                 }
                 val clip = petState.activeActionId?.let { assetProvider.resolveAction(currentOutfit, it) }
-                delay(when {
-                    clip == null -> fallbackMs
-                    phase == PetMotionPhase.REPLY_ACTION && !replyFramePresented -> 2500L
-                    else -> clip.durationMs + 250L
-                })
+                if (phase == PetMotionPhase.REPLY_ACTION && clip != null) return@LaunchedEffect
+                val runId = petState.actionRunId
+                delay(if (clip == null) fallbackMs else clip.durationMs + 250L)
                 if (phase == PetMotionPhase.LANDING) {
                     controller.finishLanding(currentOutfit)
                 } else {
-                    controller.finishReactionOrAction(currentOutfit)
+                    controller.finishReactionOrAction(currentOutfit, runId)
                 }
             }
             else -> Unit
@@ -267,7 +283,7 @@ fun InteractivePetOverlay(
                         if (caughtInFlight) {
                             down.consume()
                             dragging = true
-                            controller.onGrabStart()
+                            controller.onGrabStart(currentOutfit)
                         }
 
                         while (true) {
@@ -286,7 +302,7 @@ fun InteractivePetOverlay(
                                     } else {
                                         Offset.Zero
                                     }
-                                    controller.onDragRelease(velocity.x, velocity.y)
+                                    controller.onDragRelease(velocity.x, velocity.y, currentOutfit)
                                 } else {
                                     // Tap within touchSlop: distinguish single tap vs double tap
                                     val now = change.uptimeMillis
@@ -332,11 +348,11 @@ fun InteractivePetOverlay(
                                 if (!dragging && abs(delta.x) + abs(delta.y) > dragSlop) {
                                     dragging = true
                                     lastTapTimeMs = 0L
-                                    controller.onGrabStart()
+                                    controller.onGrabStart(currentOutfit)
                                 }
                                 if (dragging) {
                                     change.consume()
-                                    controller.onDragTo(origin.x + delta.x, origin.y + delta.y)
+                                    controller.onDragTo(origin.x + delta.x, origin.y + delta.y, currentOutfit)
                                 }
                                 samples.addLast(change.uptimeMillis to pointer)
                                 while (samples.size > 2 && change.uptimeMillis - samples.first().first > 140) {
@@ -348,11 +364,13 @@ fun InteractivePetOverlay(
                 }
         ) {
             KikimoraStage(
-                outfit = outfit,
+                outfit = displayOutfit,
                 assetProvider = assetProvider,
                 expressionId = petState.expressionId,
                 blushActive = petState.blushActive,
-                activeActionId = petState.activeActionId,
+                activeActionId = petState.activeActionId ?: casualIdle.takeIf {
+                    outfit == StageOutfit.CASUAL && !petState.blushActive
+                },
                 actionRunId = petState.actionRunId,
                 isReplyAction = petState.motionPhase == PetMotionPhase.REPLY_ACTION,
                 showAmbientGlow = centerByDefault || !dragEnabled,
@@ -362,10 +380,12 @@ fun InteractivePetOverlay(
                     val cur = controller.state.value
                     if (cur.actionRunId != finishedRunId || cur.activeActionId != finishedId) return@KikimoraStage
                     when {
-                        finishedId == PetMotionController.ACTION_PICKUP -> controller.finishPickup()
+                        cur.isUserInteracting && PetMotionController.isPickupAction(finishedId) ->
+                            controller.finishPickup(finishedRunId)
                         cur.motionPhase == PetMotionPhase.LANDING -> controller.finishLanding(currentOutfit)
                         cur.motionPhase == PetMotionPhase.PART_REACTION ||
-                            cur.motionPhase == PetMotionPhase.REPLY_ACTION -> controller.finishReactionOrAction(currentOutfit)
+                            cur.motionPhase == PetMotionPhase.REPLY_ACTION ||
+                            cur.motionPhase == PetMotionPhase.BLUSH_TRANSITION -> controller.finishReactionOrAction(currentOutfit, finishedRunId)
                     }
                 },
                 modifier = Modifier.fillMaxSize()

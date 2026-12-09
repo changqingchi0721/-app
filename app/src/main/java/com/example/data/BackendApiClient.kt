@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.data.model.StageOutfit
 import com.example.data.model.AppMode
 import com.example.data.model.BootstrapPayload
 import com.example.data.model.ChatMessage
@@ -14,6 +15,7 @@ import com.example.data.model.PiModelPreset
 import com.example.data.model.PingResult
 import com.example.data.model.SegmentKind
 import com.example.data.model.SseEvent
+import com.example.data.model.StageScene
 import com.example.data.model.UsageSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -56,7 +58,8 @@ interface CompanionBackendClient {
         text: String,
         imageB64: String?,
         tts: Boolean = true,
-        audioTiming: Boolean = false
+        audioTiming: Boolean = false,
+        outfit: StageOutfit = StageOutfit.MAID
     ): Result<ChatTurnResponse>
 
     suspend fun sendControl(
@@ -168,12 +171,13 @@ class BackendApiClient(
         text: String,
         imageB64: String?,
         tts: Boolean,
-        audioTiming: Boolean
+        audioTiming: Boolean,
+        outfit: StageOutfit
     ): Result<ChatTurnResponse> = withContext(Dispatchers.IO) {
         val cleanUrl = PairingLinkParser.normalizeServerUrl(baseUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("无效的服务器地址"))
 
-        val payload = buildChatRequestBody(text = text, imageB64 = imageB64, tts = tts, audioTiming = audioTiming)
+        val payload = buildChatRequestBody(text, imageB64, tts, audioTiming, outfit)
         val request = buildRequest("$cleanUrl/api/mobile/chat", token)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
@@ -397,9 +401,16 @@ class BackendApiClient(
 
     companion object {
 
-        fun buildChatRequestBody(text: String, imageB64: String?, tts: Boolean = true, audioTiming: Boolean = false): JSONObject {
+        fun buildChatRequestBody(
+            text: String,
+            imageB64: String?,
+            tts: Boolean = true,
+            audioTiming: Boolean = false,
+            outfit: StageOutfit = StageOutfit.MAID
+        ): JSONObject {
             return JSONObject().apply {
                 put("text", text)
+                put("outfit", outfit.id)
                 put("image_b64", if (imageB64.isNullOrBlank()) JSONObject.NULL else imageB64)
                 put("tts", tts)
                 if (tts) {
@@ -523,11 +534,13 @@ class BackendApiClient(
             } else {
                 null
             }
+            val stageScene = StageScene.fromWire(data.optString("stage_scene"))
             return ChatTurnResponse(
                 message = message,
                 mode = mode,
                 statePatch = patch,
-                fullState = fullState
+                fullState = fullState,
+                stageScene = stageScene
             )
         }
 

@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -329,6 +331,8 @@ fun CollapsibleStageShowcase(
     mode: AppMode,
     statusState: KikimoraStatusState,
     scene: StageScene,
+    bedroomLightsOff: Boolean = false,
+    onToggleBedroomLights: () -> Unit = {},
     onToggleOutfitPreview: () -> Unit,
     onToggleFullFocus: () -> Unit,
     onCollapse: () -> Unit,
@@ -373,6 +377,7 @@ fun CollapsibleStageShowcase(
                     petScale = petScale,
                     minimumHeadroom = if (isFullFocus) controlsHeight + bubbleHeight + if (typingNearShot) 10.dp else 0.dp else 0.dp,
                     showFullBody = isFullFocus && !typingNearShot,
+                    bedroomLightsOff = bedroomLightsOff,
                     modifier = Modifier.matchParentSize()
                 )
                 BoxWithConstraints(
@@ -442,32 +447,43 @@ fun CollapsibleStageShowcase(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(99.dp),
-                    color = colors.userBubble.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, colors.sakuraAccent.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .clip(RoundedCornerShape(99.dp))
-                        .clickable(onClick = onToggleOutfitPreview)
-                        .testTag("top_stage_outfit_preview_button")
+                Row(
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    if (scene == StageScene.BEDROOM) {
+                        BedroomLightTogglePill(
+                            lightsOff = bedroomLightsOff,
+                            onClick = onToggleBedroomLights
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = colors.userBubble.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, colors.sakuraAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable(onClick = onToggleOutfitPreview)
+                            .testTag("top_stage_outfit_preview_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Checkroom,
-                            contentDescription = stringResource(R.string.cd_preview_outfit),
-                            tint = colors.sakuraDeep,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (outfit == StageOutfit.MAID) "预览私服" else "预览女仆装",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkText
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Checkroom,
+                                contentDescription = stringResource(R.string.cd_preview_outfit),
+                                tint = colors.sakuraDeep,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (outfit == StageOutfit.MAID) "预览私服" else "预览女仆装",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkText
+                            )
+                        }
                     }
                 }
 
@@ -486,6 +502,57 @@ fun CollapsibleStageShowcase(
                 }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun BedroomLightTogglePill(
+    lightsOff: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = KikimoraColors.current
+    val bgColor = if (lightsOff) {
+        Color(0xFF1A223B).copy(alpha = 0.90f)
+    } else {
+        colors.creamSurface.copy(alpha = 0.92f)
+    }
+    val borderColor = if (lightsOff) {
+        Color(0xFF8AA8DF).copy(alpha = 0.45f)
+    } else {
+        colors.cardBorder
+    }
+    val contentColor = if (lightsOff) {
+        Color(0xFFF6E3A6)
+    } else {
+        colors.warmBrownTitle
+    }
+    Surface(
+        shape = RoundedCornerShape(99.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .clip(RoundedCornerShape(99.dp))
+            .clickable(onClick = onClick)
+            .testTag("bedroom_light_toggle_button")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = if (lightsOff) Icons.Rounded.Lightbulb else Icons.Rounded.NightlightRound,
+                contentDescription = if (lightsOff) "开灯" else "关灯",
+                tint = contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (lightsOff) "开灯" else "关灯",
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor
+            )
         }
     }
 }

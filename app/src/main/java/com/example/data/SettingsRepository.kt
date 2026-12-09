@@ -30,6 +30,7 @@ class SettingsRepository(private val context: Context) {
         val PET_SCALE = floatPreferencesKey("pet_scale")
         val DRAG_INTERACTION_ENABLED = booleanPreferencesKey("drag_interaction_enabled")
         val STAGE_SCENE = stringPreferencesKey("stage_scene")
+        val BEDROOM_LIGHTS_OFF = booleanPreferencesKey("bedroom_lights_off")
         val STAGE_OUTFIT = stringPreferencesKey("stage_outfit")
     }
 
@@ -43,6 +44,7 @@ class SettingsRepository(private val context: Context) {
         val petScale = (prefs[Keys.PET_SCALE] ?: 1.0f).coerceIn(0.65f, 1.35f)
         val dragEnabled = prefs[Keys.DRAG_INTERACTION_ENABLED] ?: false
         val stageSceneId = prefs[Keys.STAGE_SCENE] ?: StageScene.BEDROOM.id
+        val bedroomLightsOff = prefs[Keys.BEDROOM_LIGHTS_OFF] ?: false
         ConnectionConfig(
             serverUrl = "",
             token = token,
@@ -51,6 +53,7 @@ class SettingsRepository(private val context: Context) {
             petScale = petScale,
             dragInteractionEnabled = dragEnabled,
             stageSceneId = stageSceneId,
+            bedroomLightsOff = bedroomLightsOff,
             stageOutfit = StageOutfit.fromId(prefs[Keys.STAGE_OUTFIT]),
             lanServerUrl = lan,
             publicServerUrl = remote
@@ -93,6 +96,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setStageSceneId(id: String) {
         context.kikimoraDataStore.edit { prefs ->
             prefs[Keys.STAGE_SCENE] = id
+        }
+    }
+
+    suspend fun setBedroomLightsOff(off: Boolean) {
+        context.kikimoraDataStore.edit { prefs ->
+            prefs[Keys.BEDROOM_LIGHTS_OFF] = off
         }
     }
 

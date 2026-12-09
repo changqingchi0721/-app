@@ -55,6 +55,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ConnectionStatus
+import com.example.data.model.StageScene
+import com.example.ui.components.BedroomLightTogglePill
 import com.example.ui.components.ChatMessageItem
 import com.example.ui.components.AppUpdateAction
 import com.example.ui.components.CollapsibleStageShowcase
@@ -238,7 +240,11 @@ fun CompanionScreen(
                 ) {
                     val viewportHeight = maxHeight
                     if ((isEmptyChat && !showFullStage) || dragInteractionEnabled) {
-                        StageSceneBackdrop(uiState.stageScene, Modifier.matchParentSize())
+                        StageSceneBackdrop(
+                            scene = uiState.stageScene,
+                            bedroomLightsOff = uiState.isBedroomLightsOff,
+                            modifier = Modifier.matchParentSize()
+                        )
                     }
                     if (isEmptyChat && !showFullStage) {
                         if (dragInteractionEnabled) {
@@ -289,6 +295,13 @@ fun CompanionScreen(
                                     modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                                 ) { Text("全屏互动") }
                             }
+                            if (uiState.stageScene == StageScene.BEDROOM) {
+                                BedroomLightTogglePill(
+                                    lightsOff = uiState.isBedroomLightsOff,
+                                    onClick = viewModel::toggleBedroomLights,
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+                                )
+                            }
                         }
                     } else if (!dragInteractionEnabled) {
                         val splitStageHeight = if (viewportHeight < 480.dp) {
@@ -311,6 +324,8 @@ fun CompanionScreen(
                                 mode = uiState.mode,
                                 statusState = uiState.statusState,
                                 scene = uiState.stageScene,
+                                bedroomLightsOff = uiState.isBedroomLightsOff,
+                                onToggleBedroomLights = viewModel::toggleBedroomLights,
                                 onToggleOutfitPreview = viewModel::toggleOutfitPreview,
                                 onToggleFullFocus = {
                                     if (!showFullStage) replyAtFocusEntry = uiState.latestPetReply?.id

@@ -8,6 +8,7 @@ import android.os.SystemClock
 import com.example.data.model.MessageSegment
 import com.example.data.model.MobileAudioTurn
 import com.example.util.AppDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +20,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 data class VoicePlaybackState(
     val activeMessageId: String? = null,
@@ -55,9 +63,21 @@ interface VoicePlayer {
 class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+    private val clipCacheDir: File by lazy {
+        File(context.cacheDir, "voice_clips").apply { mkdirs() }
+    }
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
     private var stageHoldJob: Job? = null
+    private var prepareJob: Job? = null
+    private var prepareTimeoutJob: Job? = null
+    private var playbackToken: Long = 0L
     private val autoPlayedMessageIds = mutableSetOf<String>()
     private data class StreamPlayback(
         val messageId: String,
@@ -68,6 +88,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
         var stageIndex: Int = 0,
         var voicedPageStartedAt: Long? = null
     )
+    private val prefetchedUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var stream: StreamPlayback? = null
 
     private val _state = MutableStateFlow(VoicePlaybackState())
@@ -109,7 +130,20 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
     override fun updateStream(messageId: String, audio: MobileAudioTurn) {
         val current = stream?.takeIf { it.messageId == messageId && it.audio.turnId == audio.turnId } ?: return
         current.audio = audio
+        prefetchUpcomingClips(current)
         if (mediaPlayer == null) advanceStream()
+    }
+
+    private fun prefetchUpcomingClips(current: StreamPlayback) {
+        val upcoming = current.audio.clips.drop(current.nextClip).take(2)
+        for (clip in upcoming) {
+            if (!isRemoteHttpUrl(clip.url)) continue
+            if (!prefetchedUrls.add(clip.url)) continue
+            scope.launch(Dispatchers.IO) {
+                runCatching { downloadToCache(clip.url, current.authToken) }
+                    .onFailure { prefetchedUrls.remove(clip.url) }
+            }
+        }
     }
 
     private fun advanceStream() {
@@ -123,6 +157,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
         val clip = current.audio.clips.getOrNull(current.nextClip)
         if (clip != null) {
             current.nextClip++
+            prefetchUpcomingClips(current)
             prepareClip(current.messageId, clip.url, current.authToken, clip.segmentIndex)
         } else if (current.audio.complete) {
             if (current.nextClip == 0) fail(current.messageId, "本轮没有可播放的语音") else stop()
@@ -144,6 +179,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
         if (clip?.segmentIndex == index) {
             if (current.voicedPageStartedAt == null) current.voicedPageStartedAt = SystemClock.elapsedRealtime()
             current.nextClip++
+            prefetchUpcomingClips(current)
             prepareClip(current.messageId, clip.url, current.authToken, index)
             return
         }
@@ -151,9 +187,12 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
         if (clip == null && !current.audio.complete && index in current.audio.segmentIndices) return
 
         val startedAt = current.voicedPageStartedAt
+        val hasUpcomingSpeech = current.audio.segmentIndices.any { it > index }
         val holdMs = when {
             startedAt != null -> (1450L - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(550L)
             index == segments.lastIndex -> 550L
+            index == 0 && hasUpcomingSpeech -> segment.readingDurationMs.coerceAtMost(2400L)
+            hasUpcomingSpeech -> segment.readingDurationMs.coerceAtMost(3400L)
             else -> segment.readingDurationMs
         }
         stageHoldJob = scope.launch {
@@ -167,6 +206,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     private fun prepareClip(messageId: String, audioUrl: String, authToken: String, segmentIndex: Int? = null) {
         releasePlayerInternal()
+        val token = ++playbackToken
         val previousSegment = _state.value.segmentIndex.takeIf { _state.value.activeMessageId == messageId }
 
         _state.value = VoicePlaybackState(
@@ -180,6 +220,48 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
             errorMessage = null
         )
 
+        val isRemote = isRemoteHttpUrl(audioUrl)
+        if (isRemote) {
+            prepareJob = scope.launch {
+                val cached = try {
+                    withContext(Dispatchers.IO) { downloadToCache(audioUrl, authToken) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    if (token == playbackToken) {
+                        AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
+                        fail(messageId, "语音下载失败，点按重试")
+                    }
+                    return@launch
+                }
+                if (token != playbackToken) return@launch
+                startMediaPlayer(
+                    token = token,
+                    messageId = messageId,
+                    segmentIndex = segmentIndex,
+                    isRemote = true,
+                    cachedFile = cached
+                ) { mp -> mp.setDataSource(cached.absolutePath) }
+            }
+        } else {
+            startMediaPlayer(
+                token = token,
+                messageId = messageId,
+                segmentIndex = segmentIndex,
+                isRemote = false,
+                cachedFile = null
+            ) { mp -> mp.setDataSource(context, Uri.parse(audioUrl)) }
+        }
+    }
+
+    private fun startMediaPlayer(
+        token: Long,
+        messageId: String,
+        segmentIndex: Int?,
+        isRemote: Boolean,
+        cachedFile: File?,
+        bindDataSource: (MediaPlayer) -> Unit
+    ) {
         runCatching {
             MediaPlayer().also { mediaPlayer = it }.apply {
                 setAudioAttributes(
@@ -188,23 +270,20 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                val headers = if (authToken.isNotBlank() && !LocalPetAudio.isLocalAudio(audioUrl)) {
-                    mapOf("Authorization" to "Bearer $authToken")
-                } else {
-                    emptyMap()
-                }
-                setDataSource(context, Uri.parse(audioUrl), headers)
+                bindDataSource(this)
                 setOnPreparedListener { mp ->
-                    if (mediaPlayer !== mp) return@setOnPreparedListener
+                    if (token != playbackToken || mediaPlayer !== mp) return@setOnPreparedListener
+                    prepareTimeoutJob?.cancel()
+                    prepareTimeoutJob = null
                     val totalMs = runCatching {
                         mp.start()
                         mp.duration.coerceAtLeast(0)
                     }.getOrElse { error ->
-                        if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
+                        if (isRemote) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
                         fail(messageId, "语音启动失败，点按重试")
                         return@setOnPreparedListener
                     }
-                    if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_PLAYING)
+                    if (isRemote) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_PLAYING)
                     _state.value = VoicePlaybackState(
                         activeMessageId = messageId,
                         isPlaying = true,
@@ -217,7 +296,9 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                     startRealProgressTicker(messageId, mp)
                 }
                 setOnCompletionListener { mp ->
-                    if (mediaPlayer !== mp) return@setOnCompletionListener
+                    if (token != playbackToken || mediaPlayer !== mp) return@setOnCompletionListener
+                    prepareTimeoutJob?.cancel()
+                    prepareTimeoutJob = null
                     if (stream == null) {
                         // Inside MediaPlayer.apply, an unqualified stop() targets the native player.
                         this@VoicePlayerManager.stop()
@@ -227,18 +308,74 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
                     }
                 }
                 setOnErrorListener { mp, what, extra ->
-                    if (mediaPlayer === mp) {
-                        if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED)
+                    if (token == playbackToken && mediaPlayer === mp) {
+                        prepareTimeoutJob?.cancel()
+                        prepareTimeoutJob = null
+                        cachedFile?.delete()
+                        if (isRemote) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED)
                         fail(messageId, "语音播放失败 ($what/$extra)，点按重试")
                     }
                     true
                 }
+                prepareTimeoutJob = scope.launch {
+                    delay(PREPARE_TIMEOUT_MS)
+                    if (token == playbackToken && mediaPlayer === this@apply) {
+                        if (isRemote) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED)
+                        fail(messageId, "语音加载超时，点按重试")
+                    }
+                }
                 prepareAsync()
             }
         }.onFailure { error ->
-            if (!LocalPetAudio.isLocalAudio(audioUrl)) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
+            if (isRemote) AppDiagnostics.record(AppDiagnostics.Event.AUDIO_FAILED, error)
             fail(messageId, "无法加载语音，点按重试")
         }
+    }
+
+    private fun downloadToCache(audioUrl: String, authToken: String): File {
+        val ext = if (audioUrl.substringBefore('?').endsWith(".wav", ignoreCase = true)) "wav" else "ogg"
+        val target = File(clipCacheDir, "${sha256Hex(audioUrl)}.$ext")
+        if (target.isFile && target.length() > 0L) {
+            target.setLastModified(System.currentTimeMillis())
+            return target
+        }
+        val reqBuilder = Request.Builder().url(audioUrl).get()
+        if (authToken.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $authToken")
+        }
+        val temp = File(clipCacheDir, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IOException("Empty audio response")
+                body.byteStream().use { input ->
+                    temp.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            if (!temp.isFile || temp.length() <= 0L) {
+                throw IOException("Empty audio file")
+            }
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            pruneClipCache()
+            return target
+        } catch (error: Throwable) {
+            temp.delete()
+            throw error
+        }
+    }
+
+    private fun pruneClipCache() {
+        val files = clipCacheDir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") } ?: return
+        if (files.size <= MAX_CACHED_CLIPS) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_CACHED_CLIPS)
+            .forEach { it.delete() }
     }
 
     private fun fail(messageId: String, message: String) {
@@ -248,6 +385,7 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
 
     override fun stop() {
         stream = null
+        prefetchedUrls.clear()
         stageHoldJob?.cancel()
         stageHoldJob = null
         releasePlayerInternal()
@@ -261,6 +399,11 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
     }
 
     private fun releasePlayerInternal() {
+        playbackToken++
+        prepareJob?.cancel()
+        prepareJob = null
+        prepareTimeoutJob?.cancel()
+        prepareTimeoutJob = null
         tickerJob?.cancel()
         tickerJob = null
         val player = mediaPlayer
@@ -289,6 +432,20 @@ class VoicePlayerManager(private val context: Context) : VoicePlayer {
     }
 
     companion object {
+        private const val PREPARE_TIMEOUT_MS = 12_000L
+        private const val MAX_CACHED_CLIPS = 60
+
+        fun isRemoteHttpUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            return trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+        }
+
+        private fun sha256Hex(input: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(input.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+
         fun isPlayableAudioUrl(url: String?): Boolean {
             val trimmed = url?.trim().orEmpty()
             if (trimmed.isBlank()) return false

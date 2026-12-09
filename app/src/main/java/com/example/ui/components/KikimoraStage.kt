@@ -164,13 +164,13 @@ fun KikimoraStage(
         assetProvider.resolveSprite(StageOutfit.CASUAL, expressionId)
     }
 
-    val blendDurationMs = remember(activeActionId, targetActionId, actionClip) {
+    val blendDurationMs = remember(activeActionId, targetActionId, actionClip, isReplyAction) {
         when (activeActionId) {
             PetMotionController.ACTION_PICKUP -> 70
             PetMotionController.ACTION_AIRBORNE_LOOP -> 60
             PetMotionController.ACTION_LANDING -> 90
-            null -> if (actionClip != null) 140 else 120
-            else -> 110
+            null -> if (actionClip != null) 240 else 180
+            else -> if (isReplyAction) 260 else 140
         }
     }
 
@@ -178,7 +178,7 @@ fun KikimoraStage(
         if (actionClip != null) "idle:$targetActionId" else "idle:$expressionId:$blushActive"
     }
 
-    val maidPose = remember(outfit, actionClip, activeActionId, idlePoseTag, actionRunId, maidSprite, expressionId, blendDurationMs) {
+    val maidPose = remember(outfit, actionClip, activeActionId, idlePoseTag, actionRunId, maidSprite, expressionId, blendDurationMs, isReplyAction) {
         val activeForOutfit = outfit == StageOutfit.MAID
         val clip = if (activeForOutfit) actionClip else null
         StagePoseTarget(
@@ -192,10 +192,11 @@ fun KikimoraStage(
             clip = clip,
             staticFrame = maidSprite.frame,
             fallback = PetFrameRef.DrawableResRef(R.drawable.kikimora_maid_full),
-            blendDurationMs = blendDurationMs
+            blendDurationMs = blendDurationMs,
+            playSingleCycle = activeForOutfit && isReplyAction
         )
     }
-    val casualPose = remember(outfit, actionClip, activeActionId, idlePoseTag, actionRunId, casualSprite, expressionId, blendDurationMs) {
+    val casualPose = remember(outfit, actionClip, activeActionId, idlePoseTag, actionRunId, casualSprite, expressionId, blendDurationMs, isReplyAction) {
         val activeForOutfit = outfit == StageOutfit.CASUAL
         val clip = if (activeForOutfit) actionClip else null
         StagePoseTarget(
@@ -209,7 +210,8 @@ fun KikimoraStage(
             clip = clip,
             staticFrame = casualSprite.frame,
             fallback = PetFrameRef.DrawableResRef(R.drawable.kikimora_casual_full),
-            blendDurationMs = blendDurationMs
+            blendDurationMs = blendDurationMs,
+            playSingleCycle = activeForOutfit && isReplyAction
         )
     }
 
@@ -334,7 +336,8 @@ private data class StagePoseTarget(
     val clip: PetActionClip?,
     val staticFrame: PetFrameRef,
     val fallback: PetFrameRef,
-    val blendDurationMs: Int
+    val blendDurationMs: Int,
+    val playSingleCycle: Boolean
 )
 
 @Stable
@@ -380,10 +383,13 @@ private fun PetCanvasLayer(
     val layerPaint = remember { Paint() }
     val spriteDescription = stringResource(R.string.cd_character_sprite)
 
-    LaunchedEffect(assetProvider, target) {
+    // An expression update can replace the idle sprite during a reply clip.
+    val staticTarget = target.takeIf { it.clip == null }
+    LaunchedEffect(assetProvider, target.poseKey, target.clip, target.playSingleCycle, staticTarget) {
         val isNewPose = player.activePoseKey != target.poseKey
-        val blushTransition = target.clip?.actionId?.startsWith("idle_blush") == true ||
-            player.activeClip?.actionId?.startsWith("idle_blush") == true
+        val blushTransition = listOfNotNull(target.clip?.actionId, player.activeClip?.actionId).any {
+            it.startsWith("idle_blush") || it in setOf("casual_blush_idle", "casual_blush_avert_gaze", "casual_gentle_blush_idle")
+        }
         val blendDurationNanos = (if (blushTransition) 160 else target.blendDurationMs).coerceAtLeast(1) * 1_000_000L
         if (isNewPose) {
             val prevBitmap = player.currentBitmap
@@ -398,7 +404,9 @@ private fun PetCanvasLayer(
                 player.blendProgress = 1f
             }
             player.activePoseKey = target.poseKey
-            player.activeClip = target.clip
+            player.activeClip = target.clip?.let {
+                if (target.playSingleCycle) it.copy(loopMode = PetLoopMode.NONE) else it
+            }
         }
 
         val clip = target.clip
@@ -489,6 +497,8 @@ private fun PetCanvasLayer(
             var lastPrefetchStart = -16
             var urgentPendingRef: PetFrameRef? = null
             var firstIteration = true
+            val singleCycle = target.playSingleCycle || clip.loopMode == PetLoopMode.NONE
+            val cycleFrameCount = clip.cycleFrameCount
 
             while (true) {
                 val now = if (firstIteration) {
@@ -533,7 +543,9 @@ private fun PetCanvasLayer(
 
                 val elapsedNanos = (now - clipStartNanos).coerceAtLeast(0L)
                 val step = (elapsedNanos * clip.fps / 1_000_000_000.0).toInt().coerceAtLeast(0)
-                val idx = resolveClipFrameIndex(clip, step)
+                val reachedEnd = singleCycle && step >= cycleFrameCount
+                val displayStep = if (reachedEnd) cycleFrameCount - 1 else step
+                val idx = resolveClipFrameIndex(clip, displayStep)
 
                 val distance = if (idx >= lastPrefetchStart) {
                     idx - lastPrefetchStart
@@ -547,6 +559,7 @@ private fun PetCanvasLayer(
 
                 val desiredRef = clip.frames[idx]
                 val resolved = assetProvider.getCachedBitmap(desiredRef)
+                    ?: if (reachedEnd && target.playSingleCycle) assetProvider.decodeBitmapAsync(desiredRef) else null
                 if (resolved != null) {
                     if (!presentedActionFrame) {
                         presentedActionFrame = true
@@ -567,9 +580,7 @@ private fun PetCanvasLayer(
                     player.drawTick++
                 }
 
-                val clipFinished = clip.loopMode == PetLoopMode.NONE &&
-                    step >= clip.frames.size &&
-                    player.blendProgress >= 1f
+                val clipFinished = reachedEnd && player.blendProgress >= 1f
                 if (clipFinished) {
                     val finishedId = target.actionId
                     if (!finishedId.isNullOrBlank()) {
@@ -577,7 +588,7 @@ private fun PetCanvasLayer(
                     }
                     break
                 }
-                if (clip.loopMode != PetLoopMode.NONE && clip.frames.size <= 1 && player.blendProgress >= 1f) {
+                if (!singleCycle && clip.frames.size <= 1 && player.blendProgress >= 1f) {
                     break
                 }
             }

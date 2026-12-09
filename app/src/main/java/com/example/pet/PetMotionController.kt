@@ -14,6 +14,7 @@ import kotlin.random.Random
 enum class PetMotionPhase {
     IDLE,
     BLUSH_IDLE,
+    BLUSH_TRANSITION,
     PICKED_UP,
     AIRBORNE_DRAG,
     THROWN_FLIGHT,
@@ -46,6 +47,7 @@ data class PetInteractionState(
     val blushIdleMs: Long = 0,
     val pawFeedback: PawFeedbackState? = null,
     val pendingReplyActions: List<String> = emptyList(),
+    val upcomingReplyActionId: String? = null,
     val lastProcessedTurnId: String? = null
 ) {
     val isUserInteracting: Boolean
@@ -62,7 +64,8 @@ data class PetInteractionState(
  * backend reply action_sequence playback.
  */
 class PetMotionController(
-    private val assetProvider: PetAssetProvider
+    private val assetProvider: PetAssetProvider,
+    private val random: Random = Random.Default
 ) {
     private val _state = MutableStateFlow(PetInteractionState())
     val state: StateFlow<PetInteractionState> = _state.asStateFlow()
@@ -116,12 +119,21 @@ class PetMotionController(
         }
     }
 
-    fun onGrabStart() {
+    fun onGrabStart(outfit: StageOutfit = StageOutfit.MAID) {
+        val casual = outfit == StageOutfit.CASUAL
+        val pickup = if (casual) {
+            CASUAL_DRAG_PAIRS.keys.filter { start ->
+                assetProvider.resolveAction(outfit, start) != null &&
+                    assetProvider.resolveAction(outfit, CASUAL_DRAG_PAIRS.getValue(start)) != null
+            }.randomOrNull(random)
+        } else {
+            ACTION_PICKUP
+        }
         _state.update { cur ->
-            val catching = cur.motionPhase == PetMotionPhase.THROWN_FLIGHT
+            val catching = !casual && cur.motionPhase == PetMotionPhase.THROWN_FLIGHT
             cur.copy(
-                motionPhase = if (catching) PetMotionPhase.AIRBORNE_DRAG else PetMotionPhase.PICKED_UP,
-                activeActionId = if (catching) ACTION_AIRBORNE_LOOP else ACTION_PICKUP,
+                motionPhase = if (pickup == null || catching) PetMotionPhase.AIRBORNE_DRAG else PetMotionPhase.PICKED_UP,
+                activeActionId = if (catching) ACTION_AIRBORNE_LOOP else pickup,
                 actionRunId = if (catching) cur.actionRunId else cur.actionRunId + 1,
                 activeBodyPart = null,
                 velocityX = 0f,
@@ -132,26 +144,40 @@ class PetMotionController(
         }
     }
 
-    fun onDragTo(x: Float, y: Float) {
+    fun onDragTo(x: Float, y: Float, outfit: StageOutfit = StageOutfit.MAID) {
         _state.update { cur ->
             cur.copy(
                 motionPhase = PetMotionPhase.AIRBORNE_DRAG,
-                activeActionId = if (cur.activeActionId == ACTION_PICKUP) ACTION_PICKUP else ACTION_AIRBORNE_LOOP,
-                offsetX = x,
-                offsetY = y,
+                activeActionId = if (outfit == StageOutfit.CASUAL || cur.activeActionId == ACTION_PICKUP) {
+                    cur.activeActionId
+                } else {
+                    ACTION_AIRBORNE_LOOP
+                },
+                offsetX = if (outfit == StageOutfit.CASUAL) x.coerceIn(0f, (viewportW - petW).coerceAtLeast(0f)) else x,
+                offsetY = if (outfit == StageOutfit.CASUAL) y.coerceIn(0f, (viewportH - petH).coerceAtLeast(0f)) else y,
                 hasCustomPosition = true
             )
         }
     }
 
-    fun finishPickup() {
+    fun finishPickup(runId: Long = _state.value.actionRunId) {
         _state.update { cur ->
-            if (cur.activeActionId != ACTION_PICKUP || !cur.isUserInteracting) return@update cur
-            cur.copy(activeActionId = ACTION_AIRBORNE_LOOP)
+            if (cur.actionRunId != runId || !cur.isUserInteracting) return@update cur
+            val loop = if (cur.activeActionId == ACTION_PICKUP) ACTION_AIRBORNE_LOOP
+                else CASUAL_DRAG_PAIRS[cur.activeActionId]
+            if (loop == null) return@update cur
+            cur.copy(motionPhase = PetMotionPhase.AIRBORNE_DRAG, activeActionId = loop)
         }
     }
 
-    fun onDragRelease(velocityXPxPerSec: Float, velocityYPxPerSec: Float) {
+    fun onDragRelease(velocityXPxPerSec: Float, velocityYPxPerSec: Float, outfit: StageOutfit = StageOutfit.MAID) {
+        if (outfit == StageOutfit.CASUAL) {
+            val active = _state.value.activeActionId
+            val pickup = CASUAL_DRAG_PAIRS.entries.firstOrNull { it.value == active }?.key ?: active
+            val blush = pickup?.let { assetProvider.blushesAfter(it, outfit) } ?: false
+            returnToIdleOrPlayQueued(outfit, blush || restingBlush)
+            return
+        }
         val scaledSpeed = hypot(velocityXPxPerSec, velocityYPxPerSec) * 0.42f
         if (scaledSpeed < 360f * pixelsPerDp) {
             val reachX = minOf(petW, viewportW) / 2f
@@ -277,7 +303,7 @@ class PetMotionController(
         val ny = (localY / petH).coerceIn(0f, 1f)
         val hit = assetProvider.hitTest(outfit, nx, ny)
         val actionId = assetProvider.chooseInteraction(outfit, hit) ?: return null
-        val causesBlush = assetProvider.blushesAfter(actionId)
+        val causesBlush = assetProvider.blushesAfter(actionId, outfit)
 
         _state.update { cur ->
             cur.copy(
@@ -293,11 +319,19 @@ class PetMotionController(
         return hit
     }
 
-    fun finishReactionOrAction(outfit: StageOutfit = StageOutfit.MAID) {
+    fun finishReactionOrAction(
+        outfit: StageOutfit = StageOutfit.MAID,
+        runId: Long = _state.value.actionRunId
+    ) {
         val current = _state.value
+        if (current.actionRunId != runId) return
         val phase = current.motionPhase
+        if (phase == PetMotionPhase.BLUSH_TRANSITION) {
+            returnToIdleOrPlayQueued(outfit, blush = false)
+            return
+        }
         if (phase != PetMotionPhase.PART_REACTION && phase != PetMotionPhase.REPLY_ACTION) return
-        val marked = current.activeActionId?.let(assetProvider::blushesAfter) ?: false
+        val marked = current.activeActionId?.let { assetProvider.blushesAfter(it, outfit) } ?: false
         returnToIdleOrPlayQueued(outfit, marked || (phase == PetMotionPhase.REPLY_ACTION && restingBlush))
     }
 
@@ -320,13 +354,26 @@ class PetMotionController(
         _state.update { it.copy(reactionWhisper = text, reactionWhisperMs = durationMs) }
     }
 
-    fun finishBlushIdle() {
+    fun finishBlushIdle(outfit: StageOutfit = StageOutfit.MAID) {
         if (_state.value.motionPhase != PetMotionPhase.BLUSH_IDLE) return
         if (restingBlush) {
             restingBlush = false
             restingExpressionId = "neutral"
         }
-        enterRest()
+        val transition = assetProvider.resolveAction(outfit, if (outfit == StageOutfit.CASUAL) "casual_blush_to_calm" else "blush_to_calm")
+        if (transition == null) {
+            enterRest()
+        } else {
+            _state.update { cur ->
+                cur.copy(
+                    motionPhase = PetMotionPhase.BLUSH_TRANSITION,
+                    activeActionId = transition.actionId,
+                    actionRunId = cur.actionRunId + 1,
+                    expressionId = restingExpressionId,
+                    blushActive = false
+                )
+            }
+        }
     }
 
     fun clearReactionWhisper() {
@@ -338,7 +385,9 @@ class PetMotionController(
         restingExpressionId = expr
         restingBlush = blush || expr == "blush"
         _state.update { cur ->
-            if (cur.motionPhase == PetMotionPhase.PART_REACTION || cur.motionPhase == PetMotionPhase.BLUSH_IDLE) cur
+            if (cur.motionPhase == PetMotionPhase.PART_REACTION || cur.motionPhase == PetMotionPhase.BLUSH_IDLE ||
+                cur.motionPhase == PetMotionPhase.REPLY_ACTION
+            ) cur
             else cur.copy(expressionId = restingExpressionId, blushActive = restingBlush)
         }
     }
@@ -358,6 +407,7 @@ class PetMotionController(
         _state.update {
             it.copy(
                 pendingReplyActions = mergedQueue,
+                upcomingReplyActionId = mergedQueue.first(),
                 lastProcessedTurnId = turnId ?: it.lastProcessedTurnId
             )
         }
@@ -438,7 +488,8 @@ class PetMotionController(
                 activeActionId = nextAction,
                 actionRunId = cur.actionRunId + 1,
                 activeBodyPart = null,
-                pendingReplyActions = remaining
+                pendingReplyActions = remaining,
+                upcomingReplyActionId = remaining.firstOrNull()
             )
         }
     }
@@ -449,5 +500,12 @@ class PetMotionController(
         const val ACTION_LANDING = "landing"
         const val ACTION_IDLE_BLINK = "idle_blink"
 
+        private val CASUAL_DRAG_PAIRS = mapOf(
+            "casual_drag_cover_face" to "casual_drag_cover_face_loop",
+            "casual_drag_sleeves" to "casual_drag_sleeves_loop"
+        )
+
+        fun isPickupAction(actionId: String?): Boolean =
+            actionId == ACTION_PICKUP || actionId in CASUAL_DRAG_PAIRS
     }
 }

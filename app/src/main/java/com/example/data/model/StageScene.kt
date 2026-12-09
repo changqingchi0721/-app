@@ -14,6 +14,10 @@ enum class StageScene(val id: String, val label: String) {
     PARK("park", "公园");
 
     companion object {
-        fun fromId(id: String?): StageScene = values().firstOrNull { it.id == id } ?: BEDROOM
+        fun fromId(id: String?): StageScene = fromWire(id) ?: BEDROOM
+        fun fromWire(id: String?): StageScene? {
+            val normalized = id?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+            return values().firstOrNull { it.id == normalized }
+        }
     }
 }

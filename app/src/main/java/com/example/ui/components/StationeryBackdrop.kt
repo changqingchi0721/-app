@@ -1,7 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,9 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -51,9 +56,16 @@ fun stageSceneBackdropRes(scene: StageScene): Int = when (scene) {
 @Composable
 fun StageSceneBackdrop(
     scene: StageScene,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bedroomLightsOff: Boolean = false
 ) {
     val colors = KikimoraColors.current
+    val darkness by animateFloatAsState(
+        targetValue = if (scene == StageScene.BEDROOM && bedroomLightsOff) 1f else 0f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "bedroom_lights_darkness"
+    )
+    val paperWashScale = 1f - 0.85f * darkness
     Box(modifier = modifier.background(colors.postcardSurface)) {
         Crossfade(
             targetState = scene,
@@ -70,15 +82,44 @@ fun StageSceneBackdrop(
                 modifier = Modifier.fillMaxSize()
             )
         }
+        if (darkness > 0.005f) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                // Cool moonlit room-darkening scrim
+                drawRect(color = Color(0xFF0A0F24).copy(alpha = 0.68f * darkness))
+                // Soft silver-blue moonlight streaming from the upper-right arched window
+                val windowCenter = Offset(size.width * 0.90f, size.height * 0.16f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFA7C4F2).copy(alpha = 0.24f * darkness),
+                            Color(0xFF5673A8).copy(alpha = 0.08f * darkness),
+                            Color.Transparent
+                        ),
+                        center = windowCenter,
+                        radius = size.maxDimension * 0.62f
+                    ),
+                    radius = size.maxDimension * 0.62f,
+                    center = windowCenter
+                )
+                // Cozy deep vignette at the bottom & corners
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color(0xFF040712).copy(alpha = 0.24f * darkness),
+                        0.45f to Color.Transparent,
+                        1f to Color(0xFF040712).copy(alpha = 0.42f * darkness)
+                    )
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to colors.paperBackground.copy(alpha = 0.18f),
+                        0f to colors.paperBackground.copy(alpha = 0.18f * paperWashScale),
                         0.28f to Color.Transparent,
                         0.56f to Color.Transparent,
-                        1f to colors.paperBackground.copy(alpha = 0.42f)
+                        1f to colors.paperBackground.copy(alpha = 0.42f * paperWashScale)
                     )
                 )
         )
@@ -101,8 +142,14 @@ fun StageViewport(
     petScale: Float,
     modifier: Modifier = Modifier,
     minimumHeadroom: Dp = 0.dp,
-    showFullBody: Boolean = false
+    showFullBody: Boolean = false,
+    bedroomLightsOff: Boolean = false
 ) {
+    val spriteNightAlpha by animateFloatAsState(
+        targetValue = if (scene == StageScene.BEDROOM && bedroomLightsOff) 0.34f else 0f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "bedroom_sprite_night_tint"
+    )
     BoxWithConstraints(modifier = modifier.clipToBounds()) {
         if (maxWidth <= 0.dp || maxHeight <= 0.dp) return@BoxWithConstraints
         val layerWidth = if (showFullBody) maxWidth else maxOf(maxWidth, maxHeight / STAGE_HEIGHT_OVER_WIDTH)
@@ -116,7 +163,11 @@ fun StageViewport(
                 .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
                 .size(layerWidth, layerHeight)
         ) {
-            StageSceneBackdrop(scene = scene, modifier = Modifier.matchParentSize())
+            StageSceneBackdrop(
+                scene = scene,
+                bedroomLightsOff = bedroomLightsOff,
+                modifier = Modifier.matchParentSize()
+            )
         }
         Box(
             modifier = Modifier
@@ -143,6 +194,14 @@ fun StageViewport(
                         )
                     } else Modifier
                 )
+            )
+        }
+        if (spriteNightAlpha > 0.005f) {
+            // Subtle non-touch-blocking ambient night veil so the sprite blends naturally into the dark room.
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color(0xFF080D20).copy(alpha = spriteNightAlpha))
             )
         }
     }
