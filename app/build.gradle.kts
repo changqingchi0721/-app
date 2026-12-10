@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.kikimora.wrmpkn"
     minSdk = 24
     targetSdk = 36
-    versionCode = providers.gradleProperty("qiqiVersionCode").orElse("15").get().toInt()
-    versionName = providers.gradleProperty("qiqiVersionName").orElse("1.2.12").get()
+    versionCode = providers.gradleProperty("qiqiVersionCode").orElse("17").get().toInt()
+    versionName = providers.gradleProperty("qiqiVersionName").orElse("1.2.14").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -124,6 +124,7 @@ dependencies {
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation("androidx.work:work-runtime-ktx:2.10.5")
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

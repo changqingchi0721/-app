@@ -69,6 +69,7 @@ import com.example.pet.PetActionClip
 import com.example.pet.PetAssetProvider
 import com.example.pet.PetFrameRef
 import com.example.pet.PetLoopMode
+import com.example.pet.PetMotionPhase
 import com.example.pet.PetMotionController
 import com.example.ui.theme.KikimoraColors
 import com.example.util.AppDiagnostics
@@ -94,7 +95,9 @@ fun KikimoraStage(
     isReplyAction: Boolean = false,
     showAmbientGlow: Boolean = true,
     enableBreathing: Boolean = true,
+    motionPhase: PetMotionPhase = PetMotionPhase.IDLE,
     onActionStarted: ((String, Long) -> Unit)? = null,
+    onDragReleaseFinished: ((Long) -> Unit)? = null,
     onActionFinished: ((String, Long) -> Unit)? = null
 ) {
     val colors = KikimoraColors.current
@@ -168,7 +171,8 @@ fun KikimoraStage(
         when (activeActionId) {
             PetMotionController.ACTION_PICKUP -> 70
             PetMotionController.ACTION_AIRBORNE_LOOP -> 60
-            PetMotionController.ACTION_LANDING -> 90
+            PetMotionController.ACTION_LANDING, "casual_drag_cover_face_land", "casual_drag_sleeves_land" -> 180
+            "casual_drag_cover_face_loop", "casual_drag_sleeves_loop" -> 60
             null -> if (actionClip != null) 240 else 180
             else -> if (isReplyAction) 260 else 140
         }
@@ -270,9 +274,11 @@ fun KikimoraStage(
             if (maidAlpha > 0.005f) {
                 PetCanvasLayer(
                     target = maidPose,
+                    motionPhase = if (outfit == StageOutfit.MAID) motionPhase else PetMotionPhase.IDLE,
                     assetProvider = assetProvider,
                     onActionStarted = if (outfit == StageOutfit.MAID && !useFallbackAction) onActionStarted else null,
                     onActionFinished = if (outfit == StageOutfit.MAID) onActionFinished else null,
+                    onDragReleaseFinished = if (outfit == StageOutfit.MAID) onDragReleaseFinished else null,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(maidAlpha)
@@ -281,9 +287,11 @@ fun KikimoraStage(
             if (casualAlpha > 0.005f) {
                 PetCanvasLayer(
                     target = casualPose,
+                    motionPhase = if (outfit == StageOutfit.CASUAL) motionPhase else PetMotionPhase.IDLE,
                     assetProvider = assetProvider,
                     onActionStarted = if (outfit == StageOutfit.CASUAL && !useFallbackAction) onActionStarted else null,
                     onActionFinished = if (outfit == StageOutfit.CASUAL) onActionFinished else null,
+                    onDragReleaseFinished = if (outfit == StageOutfit.CASUAL) onDragReleaseFinished else null,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(casualAlpha)
@@ -348,6 +356,7 @@ private class PetCanvasPlaybackState {
     var blendProgress: Float = 1f
 
     var activePoseKey: Pair<String, Long>? = null
+    var releasingDrag = false
     var activeClip: PetActionClip? = null
     var activeStartNanos: Long = 0L
 
@@ -372,13 +381,17 @@ private fun resolveClipFrameIndex(clip: PetActionClip, step: Int): Int {
 @Composable
 private fun PetCanvasLayer(
     target: StagePoseTarget,
+    motionPhase: PetMotionPhase,
     assetProvider: PetAssetProvider,
     onActionStarted: ((String, Long) -> Unit)?,
     onActionFinished: ((String, Long) -> Unit)?,
+    onDragReleaseFinished: ((Long) -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val player = remember(assetProvider) { PetCanvasPlaybackState() }
+    val latestMotionPhase by rememberUpdatedState(motionPhase)
     val latestOnActionStarted by rememberUpdatedState(onActionStarted)
+    val latestOnDragReleaseFinished by rememberUpdatedState(onDragReleaseFinished)
     val latestOnActionFinished by rememberUpdatedState(onActionFinished)
     val layerPaint = remember { Paint() }
     val spriteDescription = stringResource(R.string.cd_character_sprite)
@@ -395,7 +408,8 @@ private fun PetCanvasLayer(
             val prevBitmap = player.currentBitmap
             if (prevBitmap != null && player.activePoseKey != null) {
                 player.outgoingBitmap = prevBitmap
-                player.outgoingClip = player.activeClip
+                player.outgoingClip = player.activeClip.takeUnless { player.releasingDrag }
+                player.releasingDrag = false
                 player.outgoingStartNanos = player.activeStartNanos
                 player.blendProgress = 0f
             } else {
@@ -499,6 +513,10 @@ private fun PetCanvasLayer(
             var firstIteration = true
             val singleCycle = target.playSingleCycle || clip.loopMode == PetLoopMode.NONE
             val cycleFrameCount = clip.cycleFrameCount
+            var releaseStartNanos = 0L
+            var releaseStartIdx = 0
+            var exitStep = 0
+            var completionSent = false
 
             while (true) {
                 val now = if (firstIteration) {
@@ -543,8 +561,29 @@ private fun PetCanvasLayer(
 
                 val elapsedNanos = (now - clipStartNanos).coerceAtLeast(0L)
                 val step = (elapsedNanos * clip.fps / 1_000_000_000.0).toInt().coerceAtLeast(0)
-                val reachedEnd = singleCycle && step >= cycleFrameCount
-                val displayStep = if (reachedEnd) cycleFrameCount - 1 else step
+                val finishingLoop = latestMotionPhase == PetMotionPhase.FINISHING_DRAG_LOOP && !singleCycle
+                val rewinding = latestMotionPhase == PetMotionPhase.REWINDING_PICKUP && singleCycle
+                if ((finishingLoop || rewinding) && !player.releasingDrag) {
+                    player.releasingDrag = true
+                    releaseStartNanos = now
+                    releaseStartIdx = lastPresentedIdx
+                    if (finishingLoop) exitStep = clip.releaseStep(lastPresentedIdx)
+                }
+                val releaseElapsedNanos = now - releaseStartNanos
+                val releaseStep = releaseStartIdx + (releaseElapsedNanos * clip.fps / 1_000_000_000.0).toInt()
+                val rewindFps = maxOf(clip.fps, minOf(clip.fps * 2, (releaseStartIdx + 1) / 1.2))
+                val rewindSteps = (releaseElapsedNanos * rewindFps / 1_000_000_000.0).toInt()
+                val reachedEnd = when {
+                    rewinding -> rewindSteps > releaseStartIdx
+                    finishingLoop -> releaseStep > exitStep
+                    else -> singleCycle && step >= cycleFrameCount
+                }
+                val displayStep = when {
+                    rewinding -> (releaseStartIdx - rewindSteps).coerceAtLeast(0)
+                    finishingLoop -> minOf(releaseStep, exitStep)
+                    reachedEnd -> cycleFrameCount - 1
+                    else -> step
+                }
                 val idx = resolveClipFrameIndex(clip, displayStep)
 
                 val distance = if (idx >= lastPrefetchStart) {
@@ -554,12 +593,12 @@ private fun PetCanvasLayer(
                 }
                 if (distance >= 4 || lastPrefetchStart < 0) {
                     lastPrefetchStart = idx
-                    prefetchChannel.trySend(idx)
+                    prefetchChannel.trySend(if (rewinding) (idx - 12).coerceAtLeast(0) else idx)
                 }
 
                 val desiredRef = clip.frames[idx]
                 val resolved = assetProvider.getCachedBitmap(desiredRef)
-                    ?: if (reachedEnd && target.playSingleCycle) assetProvider.decodeBitmapAsync(desiredRef) else null
+                    ?: if (reachedEnd) assetProvider.decodeBitmapAsync(desiredRef) else null
                 if (resolved != null) {
                     if (!presentedActionFrame) {
                         presentedActionFrame = true
@@ -582,11 +621,16 @@ private fun PetCanvasLayer(
 
                 val clipFinished = reachedEnd && player.blendProgress >= 1f
                 if (clipFinished) {
-                    val finishedId = target.actionId
-                    if (!finishedId.isNullOrBlank()) {
-                        latestOnActionFinished?.invoke(finishedId, target.actionRunId)
+                    if (finishingLoop || rewinding) {
+                        latestOnDragReleaseFinished?.invoke(target.actionRunId)
+                        break
                     }
-                    break
+                    if (!completionSent) {
+                        completionSent = true
+                        target.actionId?.let { latestOnActionFinished?.invoke(it, target.actionRunId) }
+                    }
+                    // Keep the final pickup frame available if release races the completion callback.
+                    if (!PetMotionController.isPickupAction(target.actionId)) break
                 }
                 if (!singleCycle && clip.frames.size <= 1 && player.blendProgress >= 1f) {
                     break

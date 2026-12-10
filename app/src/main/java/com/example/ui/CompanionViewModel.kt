@@ -1,6 +1,15 @@
 package com.example.ui
 
 import android.app.Application
+import com.example.data.model.HeartbeatConfig
+import com.example.data.model.HeartbeatItem
+import com.example.heartbeat.HeartbeatDelivery
+import com.example.heartbeat.HeartbeatForegroundService
+import com.example.heartbeat.HeartbeatNotifications
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -56,6 +65,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 data class CompanionUiState(
+    val heartbeatConfig: HeartbeatConfig? = null,
+    val heartbeatKeepalive: Boolean = false,
+    val heartbeatBusy: Boolean = false,
+    val heartbeatNotice: String? = null,
+    val heartbeatFocusId: String? = null,
     val config: ConnectionConfig = ConnectionConfig(),
     val connectionStatus: ConnectionStatus = ConnectionStatus.DEMO,
     val mode: AppMode = AppMode.CHAT,
@@ -217,15 +231,150 @@ class CompanionViewModel(
         }
     }
 
+    private val heartbeatApi by lazy { (apiClient as? BackendApiClient) ?: BackendApiClient() }
+    private val heartbeatLock = Mutex()
+    private var heartbeatForeground = false
+    private var heartbeatTarget: Pair<Long, String>? = null
+    private val presentedHeartbeats = mutableSetOf<String>()
+
+    fun setHeartbeatForeground(foreground: Boolean) {
+        heartbeatForeground = foreground
+        if (!foreground) return
+        viewModelScope.launch {
+            val keepalive = settingsRepo.heartbeatKeepalive.first()
+            val config = settingsRepo.configFlow.first()
+            _uiState.update { it.copy(heartbeatKeepalive = keepalive) }
+            if (heartbeatForeground && keepalive && !config.useDemoMode && config.hasEndpoint) {
+                runCatching { HeartbeatForegroundService.setRunning(getApplication(), true) }
+                    .onFailure { _uiState.update { it.copy(heartbeatNotice = "实时陪伴未能启动，定时拉取仍可用") } }
+            }
+        }
+    }
+
+    fun openHeartbeat(seq: Long, id: String) {
+        heartbeatTarget = seq to id
+        syncHeartbeatInbox()
+    }
+
+    private fun syncHeartbeatInbox(event: HeartbeatItem? = null) {
+        if (!heartbeatForeground || !_uiState.value.isUsingRealBackend) return
+        viewModelScope.launch {
+            heartbeatLock.withLock {
+                val config = _uiState.value.config
+                val target = heartbeatTarget
+                try {
+                    if (!heartbeatForeground || config.serverUrl.isBlank()) return@withLock
+                    val items = when {
+                        target != null -> heartbeatApi.heartbeatInbox(config.serverUrl, config.token,
+                            target.first - 1, unreadOnly = false).items.filter {
+                            it.seq == target.first && it.message.id == target.second
+                        }
+                        event != null -> listOf(event)
+                        else -> heartbeatApi.heartbeatInbox(config.serverUrl, config.token, 0, unreadOnly = true)
+                            .items.filter { it.kind != "test" }
+                    }.filterNot { it.audioPending }.sortedBy { it.seq }
+                    if (items.isEmpty() || !heartbeatForeground || !stillOn(config)) return@withLock
+                    val latest = items.last()
+                    val newlyPresented = items.filter { it.message.id !in presentedHeartbeats }
+                    if (newlyPresented.isNotEmpty() || (target != null && _uiState.value.heartbeatFocusId != target.second)) {
+                        if (!_uiState.value.isSending) syncBootstrap(config, _uiState.value.mode, silent = true)
+                        if (!heartbeatForeground || !stillOn(config)) return@withLock
+                        _uiState.update { state ->
+                            val messages = state.messages.toMutableList()
+                            items.forEach { item ->
+                                val message = item.message
+                                val index = messages.indexOfFirst {
+                                    it.id == message.id || (message.turnId != null && it.turnId == message.turnId)
+                                }
+                                if (index < 0) messages += message
+                                else messages[index] = message
+                            }
+                            state.copy(messages = messages, latestPetReply = latest.message,
+                                heartbeatFocusId = target?.let { latest.message.id })
+                        }
+                        presentedHeartbeats += items.map { it.message.id }
+                        if (!_uiState.value.isSending) {
+                            latest.scene?.let(::setStageScene)
+                            petMotionController.applyReplyExpression(latest.message.mood, latest.message.blush)
+                            presentReplyActions(latest.message, syncStageAudio = false)
+                            maybeAutoPlay(latest.message)
+                        }
+                    }
+                    HeartbeatDelivery.acknowledge(getApplication(), heartbeatApi, config.serverUrl, config.token, items)
+                    if (target != null && heartbeatTarget == target) heartbeatTarget = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep unread items on the server for the next foreground sync.
+                }
+            }
+        }
+    }
+
+    fun refreshHeartbeatConfig() = heartbeatSettings {
+        val config = _uiState.value.config
+        val heartbeat = heartbeatApi.heartbeatConfig(config.serverUrl, config.token)
+        if (stillOn(config)) _uiState.update { it.copy(heartbeatConfig = heartbeat) }
+    }
+
+    fun setHeartbeatConfig(changes: JSONObject) = heartbeatSettings {
+        val config = _uiState.value.config
+        val heartbeat = heartbeatApi.heartbeatConfig(config.serverUrl, config.token, changes)
+        if (stillOn(config)) _uiState.update { it.copy(heartbeatConfig = heartbeat) }
+    }
+
+    fun setHeartbeatKeepalive(enabled: Boolean) = heartbeatSettings {
+        val context = getApplication<Application>()
+        if (enabled) {
+            check(HeartbeatNotifications(context).alertsAllowed()) { "请先允许自主唤醒通知" }
+            check(heartbeatForeground) { "请在 App 前台开启实时陪伴" }
+        }
+        settingsRepo.setHeartbeatKeepalive(enabled)
+        try {
+            HeartbeatForegroundService.setRunning(context, enabled)
+        } catch (e: RuntimeException) {
+            settingsRepo.setHeartbeatKeepalive(!enabled)
+            throw e
+        }
+        _uiState.update { it.copy(heartbeatKeepalive = enabled) }
+    }
+
+    fun testHeartbeat() = heartbeatSettings {
+        val context = getApplication<Application>()
+        check(HeartbeatNotifications(context).alertsAllowed()) { "请先允许自主唤醒通知" }
+        val config = _uiState.value.config
+        val test = heartbeatApi.testHeartbeat(config.serverUrl, config.token)
+        val posted = HeartbeatDelivery.notifyInbox(context, heartbeatApi, config.serverUrl, config.token, test)
+        _uiState.update { it.copy(heartbeatNotice = if (posted) "测试通知已发送，点按通知查看消息" else "测试已写入收件箱，等待通知投递") }
+    }
+
+    private fun heartbeatSettings(block: suspend () -> Unit) {
+        if (_uiState.value.heartbeatBusy) return
+        _uiState.update { it.copy(heartbeatBusy = true, heartbeatNotice = null) }
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(heartbeatNotice = e.message ?: "心跳请求失败") }
+            } finally {
+                _uiState.update { it.copy(heartbeatBusy = false) }
+            }
+        }
+    }
+
     fun onAppResumed() {
         val current = _uiState.value
         if (!current.isUsingRealBackend) return
         viewModelScope.launch {
-            syncBootstrap(current.config, current.mode, silent = true)
+            // A notification tap refreshes history before presenting its inbox item.
+            if (heartbeatTarget == null) syncBootstrap(current.config, current.mode, silent = true)
             refreshPendingAudio()
             if (!sseConnected || sseJob?.isActive != true) {
                 startSseLoop(current.config)
             }
+            syncHeartbeatInbox()
         }
     }
 
@@ -522,6 +671,7 @@ class CompanionViewModel(
         petMotionController.clearReactionWhisper()
 
         val displayText = if (trimmed.isEmpty()) "（分享了一张照片）" else trimmed
+        _uiState.update { it.copy(heartbeatFocusId = null) }
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             isFromUser = true,
@@ -748,6 +898,7 @@ class CompanionViewModel(
             val ok = syncBootstrap(config, mode = null, silent = false, keepPresentation = keepPresentation)
             if (ok) {
                 startSseLoop(config)
+                syncHeartbeatInbox()
             }
         }
     }
@@ -817,7 +968,10 @@ class CompanionViewModel(
                 val reconnecting = _uiState.value.connectionStatus == ConnectionStatus.RECONNECTING
                 sseConnected = true
                 _uiState.update { it.copy(connectionStatus = ConnectionStatus.CONNECTED) }
-                if (reconnecting) refreshNotebook()
+                if (reconnecting) {
+                    refreshNotebook()
+                    syncHeartbeatInbox()
+                }
                 refreshPendingAudio()
             }
 
@@ -840,6 +994,7 @@ class CompanionViewModel(
                         it.id == msg.id || (msg.turnId != null && it.turnId == msg.turnId)
                     }
                     state.copy(
+                        heartbeatFocusId = null,
                         messages = if (exists) state.messages else state.messages + msg,
                         latestPetReply = if (exists) state.latestPetReply else msg,
                         bannerNotice = "奇奇莫拉主动发来了一条新消息"
@@ -848,6 +1003,10 @@ class CompanionViewModel(
                 petMotionController.applyReplyExpression(msg.mood, msg.blush)
                 petMotionController.enqueueReplyActions(msg.turnId, msg.actionSequence)
                 maybeAutoPlay(msg)
+            }
+
+            is SseEvent.HeartbeatReply -> {
+                if (event.item.kind != "test") syncHeartbeatInbox(event.item)
             }
 
             is SseEvent.AudioUpdate -> applyAudioTurn(event.audio)

@@ -110,6 +110,7 @@ fun ObservationNotebookDrawer(
     isUploadingDiagnostic: Boolean,
     diagnosticNotice: String?,
     updateAction: @Composable () -> Unit = {},
+    heartbeatCard: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = KikimoraColors.current
@@ -260,6 +261,8 @@ fun ObservationNotebookDrawer(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    heartbeatCard()
+
                     // 1. Top <KikimoraStage> Portrait Showcase Window
                     Surface(
                         shape = RoundedCornerShape(22.dp),

@@ -31,6 +31,7 @@ class SettingsRepository(private val context: Context) {
         val DRAG_INTERACTION_ENABLED = booleanPreferencesKey("drag_interaction_enabled")
         val STAGE_SCENE = stringPreferencesKey("stage_scene")
         val BEDROOM_LIGHTS_OFF = booleanPreferencesKey("bedroom_lights_off")
+        val HEARTBEAT_KEEPALIVE = booleanPreferencesKey("heartbeat_keepalive")
         val STAGE_OUTFIT = stringPreferencesKey("stage_outfit")
     }
 
@@ -58,6 +59,14 @@ class SettingsRepository(private val context: Context) {
             lanServerUrl = lan,
             publicServerUrl = remote
         )
+    }
+
+    val heartbeatKeepalive: Flow<Boolean> = context.kikimoraDataStore.data.map {
+        it[Keys.HEARTBEAT_KEEPALIVE] ?: false
+    }
+
+    suspend fun setHeartbeatKeepalive(enabled: Boolean) {
+        context.kikimoraDataStore.edit { it[Keys.HEARTBEAT_KEEPALIVE] = enabled }
     }
 
     suspend fun saveConnection(config: ConnectionConfig) {

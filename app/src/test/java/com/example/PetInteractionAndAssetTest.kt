@@ -244,6 +244,11 @@ class PetInteractionAndAssetTest {
         }
         assertEquals(expectedLoop, controller.state.value.activeActionId)
         controller.onDragRelease(1800f, -900f, outfit)
+        assertEquals(PetMotionPhase.FINISHING_DRAG_LOOP, controller.state.value.motionPhase)
+        controller.finishDragRelease(outfit)
+        assertEquals(PetMotionPhase.LANDING, controller.state.value.motionPhase)
+        assertEquals("${dragStart}_land", controller.state.value.activeActionId)
+        controller.finishLanding(outfit)
         val expectedReleasePhase = if (dragStart == "casual_drag_cover_face") {
             PetMotionPhase.BLUSH_IDLE
         } else {
@@ -267,6 +272,28 @@ class PetInteractionAndAssetTest {
     }
 
     @Test
+    fun `drag assets have measured shared cuts and bounded loop exits`() {
+        val provider = AssetManagerPetAssetProvider(ApplicationProvider.getApplicationContext<Context>())
+        val casual = StageOutfit.CASUAL
+        for ((id, loopCount) in listOf("casual_drag_cover_face" to 119, "casual_drag_sleeves" to 143)) {
+            val pickup = requireNotNull(provider.resolveAction(casual, id))
+            val landing = requireNotNull(provider.resolveAction(casual, "${id}_land"))
+            val loop = requireNotNull(provider.resolveAction(casual, "${id}_loop"))
+            assertEquals(72, pickup.frames.size)
+            assertEquals(72, landing.frames.size)
+            assertEquals(pickup.frames.last(), landing.frames.first())
+            assertEquals(loopCount, loop.frames.size)
+            assertEquals(loopCount, loop.releaseFrameCosts.size)
+            for (step in loop.frames.indices) assertTrue(loop.releaseStep(step) in step..step + 28)
+        }
+        val maidLoop = requireNotNull(provider.resolveAction(StageOutfit.MAID, "airborne_loop"))
+        val maidLanding = requireNotNull(provider.resolveAction(StageOutfit.MAID, "landing"))
+        assertEquals(63, maidLanding.frames.size)
+        assertEquals(119, maidLoop.releaseFrameCosts.size)
+        for (step in maidLoop.frames.indices) assertTrue(maidLoop.releaseStep(step) in step..step + 28)
+    }
+
+    @Test
     fun `pet motion follows pickup airborne flick catch viewport bounds and reset`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val controller = PetMotionController(AssetManagerPetAssetProvider(context))
@@ -280,6 +307,7 @@ class PetInteractionAndAssetTest {
         assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
 
         controller.onDragTo(defaultX - 200f, defaultY - 500f)
+        controller.finishPickup()
         assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
         assertTrue(controller.state.value.offsetX in 0f..700f)
         assertTrue(controller.state.value.offsetY in 0f..1100f)
@@ -307,7 +335,9 @@ class PetInteractionAndAssetTest {
         assertEquals(listOf("wave", "bow"), controller.state.value.pendingReplyActions)
 
         // 5. Land and verify deferred reply actions play sequentially and turn_id deduplicates
-        controller.enterLanding()
+        controller.onDragRelease(0f, 0f)
+        assertEquals(PetMotionPhase.FINISHING_DRAG_LOOP, controller.state.value.motionPhase)
+        controller.finishDragRelease(StageOutfit.MAID)
         assertEquals(PetMotionPhase.LANDING, controller.state.value.motionPhase)
         controller.finishLanding()
         assertEquals(PetMotionPhase.REPLY_ACTION, controller.state.value.motionPhase)

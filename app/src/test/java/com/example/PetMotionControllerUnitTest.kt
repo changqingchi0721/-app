@@ -51,7 +51,7 @@ class PetMotionControllerUnitTest {
         )
 
         override fun resolveAction(outfit: StageOutfit, actionId: String): PetActionClip? {
-            if (outfit != StageOutfit.CASUAL || actionId.removeSuffix("_loop") !in casualPickups) return null
+            if (outfit != StageOutfit.CASUAL || actionId.removeSuffix("_loop").removeSuffix("_land") !in casualPickups) return null
             val loopMode = if (actionId.endsWith("_loop")) PetLoopMode.LOOP else PetLoopMode.NONE
             return PetActionClip(actionId, listOf(PetFrameRef.DrawableResRef(0)), loopMode = loopMode)
         }
@@ -94,13 +94,36 @@ class PetMotionControllerUnitTest {
             assertFalse(PetMotionController.isPickupAction(controller.state.value.activeActionId))
 
             controller.onDragRelease(2200f, 0f, outfit)
+            assertEquals(PetMotionPhase.FINISHING_DRAG_LOOP, controller.state.value.motionPhase)
+            assertEquals("${start}_loop", controller.state.value.activeActionId)
+            controller.finishLanding(outfit)
+            controller.finishDragRelease(outfit, runId - 1)
+            assertEquals(PetMotionPhase.FINISHING_DRAG_LOOP, controller.state.value.motionPhase)
+            controller.finishDragRelease(outfit, runId)
+            assertEquals(PetMotionPhase.LANDING, controller.state.value.motionPhase)
+            assertEquals("${start}_land", controller.state.value.activeActionId)
+            controller.finishLanding(outfit, runId)
             val phase = if (start == "casual_drag_cover_face") PetMotionPhase.BLUSH_IDLE else PetMotionPhase.IDLE
             assertEquals(phase, controller.state.value.motionPhase)
-            assertNull(controller.state.value.activeActionId)
             controller.finishPickup(runId)
             assertEquals(phase, controller.state.value.motionPhase)
         }
         assertEquals(pickups, seen)
+    }
+
+    @Test
+    fun `release during pickup rewinds under the same run and ignores pickup completion`() {
+        for (outfit in listOf(StageOutfit.MAID, StageOutfit.CASUAL)) {
+            val controller = PetMotionController(FakePetAssetProvider(setOf("casual_drag_sleeves")))
+            controller.onGrabStart(outfit)
+            val pickup = controller.state.value
+            controller.onDragRelease(4000f, 0f, outfit)
+            controller.finishPickup(pickup.actionRunId)
+            assertEquals(PetMotionPhase.REWINDING_PICKUP, controller.state.value.motionPhase)
+            assertEquals(pickup.activeActionId, controller.state.value.activeActionId)
+            controller.finishDragRelease(outfit, pickup.actionRunId)
+            assertEquals(PetMotionPhase.IDLE, controller.state.value.motionPhase)
+        }
     }
 
     @Test
@@ -121,11 +144,12 @@ class PetMotionControllerUnitTest {
         assertEquals(PetMotionController.ACTION_PICKUP, controller.state.value.activeActionId)
 
         controller.onDragTo(-80f, -55f)
-        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
+        assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
         assertEquals(-80f, controller.state.value.offsetX, 0.01f)
         assertEquals(-55f, controller.state.value.offsetY, 0.01f)
 
         // 2. Fast flick enters inertial flight and bounces within safe bounds
+        controller.finishPickup()
         controller.onDragRelease(velocityXPxPerSec = 1900f, velocityYPxPerSec = -600f)
         assertEquals(PetMotionPhase.THROWN_FLIGHT, controller.state.value.motionPhase)
 
@@ -145,6 +169,9 @@ class PetMotionControllerUnitTest {
         // Slow release plays the outro at the drop point, as on desktop.
         controller.onDragTo(100f, 250f)
         controller.onDragRelease(velocityXPxPerSec = 40f, velocityYPxPerSec = 20f)
+        assertEquals(PetMotionPhase.FINISHING_DRAG_LOOP, controller.state.value.motionPhase)
+        assertEquals("airborne_loop", controller.state.value.activeActionId)
+        controller.finishDragRelease(StageOutfit.MAID)
         assertEquals(PetMotionPhase.LANDING, controller.state.value.motionPhase)
         assertEquals(100f, controller.state.value.offsetX, 0.01f)
         assertEquals(250f, controller.state.value.offsetY, 0.01f)
@@ -193,12 +220,15 @@ class PetMotionControllerUnitTest {
         controller.updateBounds(1000f, 1500f, 300f, 400f)
 
         controller.onGrabStart()
+        controller.finishPickup()
         controller.onDragTo(20f, 80f)
         controller.enqueueReplyActions(turnId = "turn-7", actions = listOf("greet", "curtsy"))
         assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
         assertEquals(listOf("greet", "curtsy"), controller.state.value.pendingReplyActions)
 
-        controller.enterLanding()
+        controller.finishPickup()
+        controller.onDragRelease(0f, 0f)
+        controller.finishDragRelease(StageOutfit.MAID)
         controller.finishLanding()
         assertEquals(PetMotionPhase.REPLY_ACTION, controller.state.value.motionPhase)
         assertEquals("greet", controller.state.value.activeActionId)
@@ -220,7 +250,7 @@ class PetMotionControllerUnitTest {
 
         controller.onGrabStart()
         controller.onDragTo(0f, startY - 100f)
-        assertEquals(PetMotionPhase.AIRBORNE_DRAG, controller.state.value.motionPhase)
+        assertEquals(PetMotionPhase.PICKED_UP, controller.state.value.motionPhase)
         assertEquals(PetMotionController.ACTION_PICKUP, controller.state.value.activeActionId)
         assertEquals(startY - 100f, controller.state.value.offsetY, 0.01f)
 
@@ -233,6 +263,7 @@ class PetMotionControllerUnitTest {
         fun thrownPet() = PetMotionController(FakePetAssetProvider()).apply {
             updateBounds(1600f, 2400f, 300f, 400f)
             onGrabStart()
+            finishPickup()
             onDragTo(500f, 500f)
             onDragRelease(3500f, -3500f)
         }

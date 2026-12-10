@@ -81,8 +81,18 @@ data class PetActionClip(
     val actionId: String,
     val frames: List<PetFrameRef>,
     val fps: Double = 24.0,
-    val loopMode: PetLoopMode = PetLoopMode.NONE
+    val loopMode: PetLoopMode = PetLoopMode.NONE,
+    val releaseFrameCosts: List<Int> = emptyList()
 ) {
+    // Costs are measured against the landing head on premultiplied RGBA frames.
+    fun releaseStep(currentStep: Int): Int {
+        if (releaseFrameCosts.size != frames.size || loopMode != PetLoopMode.LOOP) return currentStep
+        val horizon = minOf(frames.lastIndex, (fps * 1.2).toInt())
+        return (currentStep..currentStep + horizon).minBy { step ->
+            releaseFrameCosts[step % frames.size] + 12 * (step - currentStep)
+        }
+    }
+
     val durationMs: Long
         get() = kotlin.math.ceil(frames.size * 1000.0 / fps).toLong()
 
@@ -214,7 +224,10 @@ object PetManifestParser {
                             actionId = actId,
                             frames = frames.take(item.optInt("playback_frame_count", frames.size).coerceIn(1, frames.size)),
                             fps = fps,
-                            loopMode = loop
+                            loopMode = loop,
+                            releaseFrameCosts = item.optJSONArray("release_frame_costs")?.let { costs ->
+                                List(costs.length()) { costs.getInt(it) }
+                            }.orEmpty()
                         )
                     }
                 }

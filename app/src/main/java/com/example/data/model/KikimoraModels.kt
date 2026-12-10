@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import org.json.JSONObject
+
 import java.util.UUID
 
 enum class AppMode(val wireValue: String, val label: String, val subtitle: String) {
@@ -228,6 +230,8 @@ sealed interface SseEvent {
         val message: ChatMessage
     ) : SseEvent
 
+    data class HeartbeatReply(val item: HeartbeatItem) : SseEvent
+
     data class AudioUpdate(val audio: MobileAudioTurn) : SseEvent
     data class NotebookUpdate(val state: KikimoraStatusState) : SseEvent
 
@@ -249,3 +253,32 @@ sealed interface SseEvent {
     data class UsageUpdate(val usage: UsageSummary) : SseEvent
     data class Disconnected(val reason: String) : SseEvent
 }
+
+data class HeartbeatConfig(
+    val enabled: Boolean,
+    val quietStart: String,
+    val quietEnd: String,
+    val dailyMin: Int,
+    val dailyMax: Int
+) {
+    companion object {
+        fun parse(data: JSONObject): HeartbeatConfig = data.getJSONObject("config").let {
+            HeartbeatConfig(
+                it.getBoolean("enabled"), it.getString("quiet_start"), it.getString("quiet_end"),
+                it.getInt("spontaneous_daily_min"), it.getInt("spontaneous_daily_max")
+            )
+        }
+    }
+}
+
+data class HeartbeatItem(
+    val seq: Long,
+    val title: String,
+    val body: String,
+    val kind: String,
+    val scene: StageScene?,
+    val message: ChatMessage,
+    val audioPending: Boolean
+)
+
+data class HeartbeatInbox(val cursor: Long, val unreadCount: Int, val items: List<HeartbeatItem>)

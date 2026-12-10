@@ -103,13 +103,14 @@ fun InteractivePetOverlay(
         }
     }
 
-    LaunchedEffect(petState.activeActionId, petState.actionRunId, outfit) {
-        val pickup = petState.activeActionId ?: return@LaunchedEffect
-        if (PetMotionController.isPickupAction(pickup) && petState.isUserInteracting) {
-            val runId = petState.actionRunId
-            val intro = assetProvider.resolveAction(outfit, pickup)
-            if (intro != null) delay(intro.durationMs + 250L)
-            controller.finishPickup(runId)
+    LaunchedEffect(petState.activeActionId, petState.actionRunId, petState.motionPhase, displayOutfit) {
+        val id = petState.activeActionId
+        if (id != null && assetProvider.resolveAction(displayOutfit, id) != null) return@LaunchedEffect
+        when (petState.motionPhase) {
+            PetMotionPhase.PICKED_UP -> controller.finishPickup(petState.actionRunId)
+            PetMotionPhase.FINISHING_DRAG_LOOP, PetMotionPhase.REWINDING_PICKUP ->
+                controller.finishDragRelease(displayOutfit, petState.actionRunId)
+            else -> Unit
         }
     }
 
@@ -149,11 +150,11 @@ fun InteractivePetOverlay(
                     else -> 1250L
                 }
                 val clip = petState.activeActionId?.let { assetProvider.resolveAction(currentOutfit, it) }
-                if (phase == PetMotionPhase.REPLY_ACTION && clip != null) return@LaunchedEffect
+                if (clip != null && (phase == PetMotionPhase.REPLY_ACTION || phase == PetMotionPhase.LANDING)) return@LaunchedEffect
                 val runId = petState.actionRunId
                 delay(if (clip == null) fallbackMs else clip.durationMs + 250L)
                 if (phase == PetMotionPhase.LANDING) {
-                    controller.finishLanding(currentOutfit)
+                    controller.finishLanding(currentOutfit, runId)
                 } else {
                     controller.finishReactionOrAction(currentOutfit, runId)
                 }
@@ -375,14 +376,16 @@ fun InteractivePetOverlay(
                 isReplyAction = petState.motionPhase == PetMotionPhase.REPLY_ACTION,
                 showAmbientGlow = centerByDefault || !dragEnabled,
                 enableBreathing = petState.motionPhase == PetMotionPhase.IDLE,
+                motionPhase = petState.motionPhase,
                 onActionStarted = controller::onActionFramePresented,
+                onDragReleaseFinished = { runId -> controller.finishDragRelease(currentOutfit, runId) },
                 onActionFinished = { finishedId, finishedRunId ->
                     val cur = controller.state.value
                     if (cur.actionRunId != finishedRunId || cur.activeActionId != finishedId) return@KikimoraStage
                     when {
-                        cur.isUserInteracting && PetMotionController.isPickupAction(finishedId) ->
+                        cur.motionPhase == PetMotionPhase.PICKED_UP && PetMotionController.isPickupAction(finishedId) ->
                             controller.finishPickup(finishedRunId)
-                        cur.motionPhase == PetMotionPhase.LANDING -> controller.finishLanding(currentOutfit)
+                        cur.motionPhase == PetMotionPhase.LANDING -> controller.finishLanding(currentOutfit, finishedRunId)
                         cur.motionPhase == PetMotionPhase.PART_REACTION ||
                             cur.motionPhase == PetMotionPhase.REPLY_ACTION ||
                             cur.motionPhase == PetMotionPhase.BLUSH_TRANSITION -> controller.finishReactionOrAction(currentOutfit, finishedRunId)

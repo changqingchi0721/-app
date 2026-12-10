@@ -65,6 +65,7 @@ import com.example.ui.components.ImageLightboxOverlay
 import com.example.ui.components.InteractivePetOverlay
 import com.example.ui.components.KikimoraTopBar
 import com.example.ui.components.ObservationNotebookDrawer
+import com.example.ui.components.HeartbeatSettingsCard
 import com.example.ui.components.PetReplyBubble
 import com.example.ui.components.StageScenePickerDialog
 import com.example.ui.components.StageSceneBackdrop
@@ -128,9 +129,18 @@ fun CompanionScreen(
         totalDisplayItems,
         uiState.streamingMessage?.segments?.lastOrNull()?.text?.length,
         showFullStage,
-        uiState.isStageExpanded
+        uiState.isStageExpanded,
+        uiState.heartbeatFocusId
     ) {
-        if (!showFullStage && totalDisplayItems > 0) {
+        val focusId = uiState.heartbeatFocusId
+        if (focusId != null) {
+            isDrawerOpen = false
+            isStageFullFocus = false
+            val index = uiState.messages.indexOfFirst { it.id == focusId }
+            if (!showFullStage && index >= 0) {
+                listState.scrollToItem(index)
+            }
+        } else if (!showFullStage && totalDisplayItems > 0) {
             listState.scrollToItem(totalDisplayItems - 1)
         }
     }
@@ -487,6 +497,7 @@ fun CompanionScreen(
 
             if (isExpandedWidth) {
                 ObservationNotebookDrawer(
+                    heartbeatCard = { HeartbeatSettingsCard(uiState, viewModel) },
                     outfit = uiState.activeOutfit,
                     assetProvider = viewModel.petAssetProvider,
                     expressionId = petExpression.first,
@@ -549,6 +560,7 @@ fun CompanionScreen(
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
                 ObservationNotebookDrawer(
+                    heartbeatCard = { HeartbeatSettingsCard(uiState, viewModel) },
                     outfit = uiState.activeOutfit,
                     assetProvider = viewModel.petAssetProvider,
                     expressionId = petExpression.first,

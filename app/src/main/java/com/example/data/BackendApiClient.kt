@@ -37,6 +37,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import com.example.data.model.HeartbeatConfig
+import com.example.data.model.HeartbeatInbox
+import com.example.data.model.HeartbeatItem
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -99,6 +102,31 @@ class BackendApiClient(
 
     override suspend fun fetchNotebook(baseUrl: String, token: String): Result<KikimoraStatusState> =
         getMobileData(baseUrl, token, "notebook").map(::parseStatusState)
+
+    suspend fun heartbeatConfig(baseUrl: String, token: String, changes: JSONObject? = null): HeartbeatConfig =
+        HeartbeatConfig.parse(heartbeatRequest(baseUrl, token, "heartbeat/config", changes))
+
+    suspend fun heartbeatInbox(baseUrl: String, token: String, since: Long, unreadOnly: Boolean): HeartbeatInbox =
+        parseHeartbeatInbox(
+            heartbeatRequest(baseUrl, token, "inbox?since=$since&unread_only=${if (unreadOnly) 1 else 0}"),
+            baseUrl, token
+        )
+
+    suspend fun ackHeartbeat(baseUrl: String, token: String, ids: List<String>): Int =
+        parseHeartbeatAck(heartbeatRequest(baseUrl, token, "heartbeat/ack", JSONObject().put("ids", JSONArray(ids))))
+
+    suspend fun testHeartbeat(baseUrl: String, token: String): HeartbeatItem =
+        parseHeartbeatItem(heartbeatRequest(baseUrl, token, "heartbeat/test",
+            JSONObject().put("persist_to_chat", false)), baseUrl, token)
+
+    private suspend fun heartbeatRequest(baseUrl: String, token: String, route: String, body: JSONObject? = null): JSONObject {
+        val url = PairingLinkParser.normalizeServerUrl(baseUrl) ?: throw IOException("服务器地址无效")
+        val builder = buildRequest("$url/api/mobile/$route", token)
+        if (body != null) builder.post(body.toString().toRequestBody(jsonMediaType))
+        return pollResponse(builder.build(), timeoutSeconds = if (route == "heartbeat/test") 125 else 8)
+    }
+
+    fun openHeartbeatPoll(baseUrl: String, token: String): Flow<SseEvent> = openPolledEvents(baseUrl, token)
 
     private suspend fun getMobileData(baseUrl: String, token: String, route: String): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
@@ -342,8 +370,9 @@ class BackendApiClient(
         }
     }.catch { emit(SseEvent.Disconnected("远程事件连接中断")) }
 
-    private suspend fun pollResponse(request: Request): JSONObject = suspendCancellableCoroutine { continuation ->
+    private suspend fun pollResponse(request: Request, timeoutSeconds: Long = 30): JSONObject = suspendCancellableCoroutine { continuation ->
         val call = httpClient.newCall(request)
+        call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -353,8 +382,11 @@ class BackendApiClient(
             override fun onResponse(call: Call, response: Response) {
                 val result = runCatching {
                     response.use {
-                        if (!it.isSuccessful) throw IOException("远程事件请求失败 (${it.code})")
-                        unwrapEnvelope(it.body?.string().orEmpty())
+                        val raw = it.body?.string().orEmpty()
+                        if (!it.isSuccessful) {
+                            throw ApiBusinessException(extractErrorMessage(raw) ?: "请求失败 (${it.code})", it.code)
+                        }
+                        unwrapEnvelope(raw)
                     }
                 }
                 continuation.resumeWith(result)
@@ -626,6 +658,10 @@ class BackendApiClient(
                     )
                 }
 
+                "heartbeat_reply" -> json?.let {
+                    runCatching { SseEvent.HeartbeatReply(parseHeartbeatItem(it, baseUrl, token)) }.getOrNull()
+                }
+
                 "wakeup_reply", "wakeup" -> {
                     val msgObj = json?.optJSONObject("message") ?: json ?: return null
                     SseEvent.WakeupReply(
@@ -821,6 +857,27 @@ class BackendApiClient(
             )
         }
 
+        internal fun parseHeartbeatInbox(data: JSONObject, baseUrl: String, token: String): HeartbeatInbox {
+            val items = data.getJSONArray("items")
+            return HeartbeatInbox(data.getLong("cursor"), data.getInt("unread_count"),
+                List(items.length()) { parseHeartbeatItem(items.getJSONObject(it), baseUrl, token) })
+        }
+
+        internal fun parseHeartbeatAck(data: JSONObject): Int = data.getInt("unread_count")
+
+        internal fun parseHeartbeatItem(data: JSONObject, baseUrl: String, token: String): HeartbeatItem {
+            require(data.getLong("seq") > 0 && data.getString("id").isNotBlank())
+            return HeartbeatItem(
+                seq = data.getLong("seq"),
+                title = data.getString("title"),
+                body = data.getString("body"),
+                kind = data.getString("kind"),
+                scene = StageScene.fromWire(data.optString("stage_scene")),
+                message = parseAssistantReplyObject(data, baseUrl, token, isWakeup = true),
+                audioPending = data.optBoolean("audio_pending")
+            )
+        }
+
         private fun parseAssistantReplyObject(
             obj: JSONObject,
             baseUrl: String,
@@ -906,7 +963,7 @@ class BackendApiClient(
 
         private fun parseSegments(obj: JSONObject, isFromUser: Boolean): List<MessageSegment> {
             val out = mutableListOf<MessageSegment>()
-            val segArr = obj.optJSONArray("segments") ?: obj.optJSONArray("blocks")
+            val segArr = obj.optJSONArray("segments") ?: obj.optJSONArray("reply_segments") ?: obj.optJSONArray("blocks")
             if (segArr != null && segArr.length() > 0) {
                 for (i in 0 until segArr.length()) {
                     val segObj = segArr.optJSONObject(i) ?: continue

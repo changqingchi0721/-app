@@ -3,6 +3,8 @@ package com.example
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import com.example.heartbeat.HeartbeatInboxWorker
+import com.example.heartbeat.HeartbeatNotifications
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -16,18 +18,19 @@ import com.example.util.AppDiagnostics
 class MainActivity : ComponentActivity() {
 
     private val companionViewModel: CompanionViewModel by viewModels()
-    private var hasPausedOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppDiagnostics.install(applicationContext)
         AppDiagnostics.record(AppDiagnostics.Event.ACTIVITY_START)
         super.onCreate(savedInstanceState)
+        HeartbeatNotifications(this).createChannels()
+        HeartbeatInboxWorker.schedule(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
 
-        handlePairingIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             KikimoraTheme {
@@ -39,22 +42,27 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handlePairingIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onPause() {
         super.onPause()
-        hasPausedOnce = true
+        companionViewModel.setHeartbeatForeground(false)
     }
 
     override fun onResume() {
         super.onResume()
-        if (hasPausedOnce) {
-            companionViewModel.onAppResumed()
-        }
+        companionViewModel.setHeartbeatForeground(true)
+        companionViewModel.onAppResumed()
     }
 
-    private fun handlePairingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == HeartbeatNotifications.OPEN_HEARTBEAT) {
+            val id = intent.getStringExtra("id")
+            val seq = intent.getLongExtra("seq", 0)
+            if (id != null && seq > 0) companionViewModel.openHeartbeat(seq, id)
+            return
+        }
         val dataStr = intent?.dataString ?: return
         companionViewModel.handleIncomingPairingLink(dataStr)
     }
