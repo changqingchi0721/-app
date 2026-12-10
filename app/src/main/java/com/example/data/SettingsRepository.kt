@@ -13,16 +13,34 @@ import com.example.data.model.StageOutfit
 import com.example.data.model.StageScene
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val Context.kikimoraDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "kikimora_companion_prefs"
 )
+
+internal fun rememberLanUrls(preferred: String, saved: List<String>): List<String> =
+    (listOf(preferred) + saved).mapNotNull { it.trim().toHttpUrlOrNull()?.toString()?.trimEnd('/') }
+        .filter(BackendRoutes::isLanAddress).distinct().take(4)
+
+internal fun isQuickTunnelUrl(raw: String): Boolean {
+    val url = raw.toHttpUrlOrNull() ?: return false
+    return url.scheme == "https" && Regex("[a-z0-9-]+[.]trycloudflare[.]com").matches(url.host) &&
+        url.port == 443 && url.encodedPath == "/" && url.query == null && url.fragment == null &&
+        url.username.isEmpty() && url.password.isEmpty()
+}
+
+internal fun refreshPublicUrl(current: String, candidate: String?): String =
+    if (candidate != null && isQuickTunnelUrl(candidate) && (current.isBlank() || isQuickTunnelUrl(current))) {
+        candidate.removeSuffix("/")
+    } else current
 
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
         val LAN_SERVER_URL = stringPreferencesKey("lan_server_url")
+        val SAVED_LAN_URLS = stringPreferencesKey("saved_lan_urls")
         val PUBLIC_SERVER_URL = stringPreferencesKey("public_server_url")
         val AUTH_TOKEN = stringPreferencesKey("auth_token")
         val USE_DEMO_MODE = booleanPreferencesKey("use_demo_mode")
@@ -57,7 +75,8 @@ class SettingsRepository(private val context: Context) {
             bedroomLightsOff = bedroomLightsOff,
             stageOutfit = StageOutfit.fromId(prefs[Keys.STAGE_OUTFIT]),
             lanServerUrl = lan,
-            publicServerUrl = remote
+            publicServerUrl = remote,
+            savedLanUrls = rememberLanUrls(lan, prefs[Keys.SAVED_LAN_URLS].orEmpty().lines())
         )
     }
 
@@ -71,11 +90,31 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveConnection(config: ConnectionConfig) {
         context.kikimoraDataStore.edit { prefs ->
+            val remembered = if (prefs[Keys.AUTH_TOKEN].orEmpty() == config.token) {
+                listOf(prefs[Keys.LAN_SERVER_URL].orEmpty()) + prefs[Keys.SAVED_LAN_URLS].orEmpty().lines()
+            } else emptyList()
             prefs[Keys.LAN_SERVER_URL] = config.lanServerUrl
+            prefs[Keys.SAVED_LAN_URLS] = rememberLanUrls(config.lanServerUrl, remembered).joinToString("\n")
             prefs[Keys.PUBLIC_SERVER_URL] = config.publicServerUrl
             prefs[Keys.AUTH_TOKEN] = config.token
             prefs[Keys.USE_DEMO_MODE] = config.useDemoMode
         }
+    }
+
+    internal suspend fun rememberVerifiedLan(token: String, lanUrl: String, tunnelUrl: String?): Boolean {
+        var saved = false
+        context.kikimoraDataStore.edit { prefs ->
+            if (prefs[Keys.AUTH_TOKEN].orEmpty() != token) return@edit
+            val legacy = prefs[Keys.SERVER_URL].orEmpty()
+            val previous = prefs[Keys.LAN_SERVER_URL] ?: legacy.takeIf(BackendRoutes::isLanAddress).orEmpty()
+            val remembered = listOf(previous) + prefs[Keys.SAVED_LAN_URLS].orEmpty().lines()
+            val publicUrl = prefs[Keys.PUBLIC_SERVER_URL] ?: legacy.takeUnless(BackendRoutes::isLanAddress).orEmpty()
+            prefs[Keys.LAN_SERVER_URL] = lanUrl
+            prefs[Keys.SAVED_LAN_URLS] = rememberLanUrls(lanUrl, remembered).joinToString("\n")
+            prefs[Keys.PUBLIC_SERVER_URL] = refreshPublicUrl(publicUrl, tunnelUrl)
+            saved = true
+        }
+        return saved
     }
 
     suspend fun setDemoMode(enabled: Boolean) {

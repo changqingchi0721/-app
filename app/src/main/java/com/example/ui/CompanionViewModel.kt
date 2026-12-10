@@ -192,7 +192,12 @@ class CompanionViewModel(
                 if (savedConfig.useDemoMode || !savedConfig.hasEndpoint) {
                     activateDemoMode()
                 }
-                backendRoutes.changes().collect { routeToBackend() }
+                launch { backendRoutes.changes().collect { routeToBackend() } }
+                while (true) {
+                    delay(30_000)
+                    if (backendRoutes.current().preferLan ||
+                        _uiState.value.connectionStatus == ConnectionStatus.OFFLINE) routeToBackend()
+                }
             }
         }
     }
@@ -606,6 +611,25 @@ class CompanionViewModel(
         }
     }
 
+    fun discoverLan() {
+        viewModelScope.launch {
+            val config = settingsRepo.configFlow.first()
+            _uiState.update { it.copy(isPinging = true, pingResult = null) }
+            val address = backendRoutes.discoverAndSave(config.token)
+            if (address != null) {
+                val saved = settingsRepo.configFlow.first()
+                _uiState.update { it.copy(config = saved.copy(serverUrl = it.config.serverUrl)) }
+                routeToBackend()
+            }
+            val message = when {
+                address != null -> "已找到并保存配对电脑"
+                config.token.isBlank() -> "请先保存电脑配对令牌"
+                else -> "当前网络未找到配对电脑，请确认已连接同一 Wi-Fi"
+            }
+            _uiState.update { it.copy(isPinging = false, pingResult = PingResult(address != null, 0, message)) }
+        }
+    }
+
     fun saveAndConnect(lanUrl: String, publicUrl: String, token: String, useDemoMode: Boolean) {
         viewModelScope.launch {
             val lan = PairingLinkParser.normalizeServerUrl(lanUrl).orEmpty()
@@ -629,7 +653,8 @@ class CompanionViewModel(
             useDemoMode = demo || (lan.isBlank() && remote.isBlank())
         )
         settingsRepo.saveConnection(config)
-        _uiState.update { it.copy(config = config, isSettingsOpen = false, pingResult = null) }
+        val saved = settingsRepo.configFlow.first()
+        _uiState.update { it.copy(config = saved, isSettingsOpen = false, pingResult = null) }
         if (config.useDemoMode) activateDemoMode("已切换至本地演示模式") else routeToBackend()
     }
 
@@ -876,10 +901,15 @@ class CompanionViewModel(
         routeJob?.cancel()
         routeJob = viewModelScope.launch {
             val selected = backendRoutes.select(config)
+            val saved = settingsRepo.configFlow.first()
             val previous = _uiState.value
-            if (!force && selected.isNotBlank() && selected == previous.config.serverUrl) return@launch
-            val next = previous.config.copy(serverUrl = selected)
+            if (previous.config.token != config.token || saved.token != config.token ||
+                previous.config.useDemoMode) return@launch
+            val next = previous.config.copy(serverUrl = selected, lanServerUrl = saved.lanServerUrl,
+                savedLanUrls = saved.savedLanUrls, publicServerUrl = saved.publicServerUrl)
             _uiState.update { it.copy(config = next) }
+            if (!force && selected.isNotBlank() && selected == previous.config.serverUrl &&
+                previous.connectionStatus != ConnectionStatus.OFFLINE) return@launch
             if (selected.isBlank()) {
                 bootstrapJob?.cancel()
                 sseJob?.cancel()
@@ -950,8 +980,7 @@ class CompanionViewModel(
                     handleSseEvent(event)
                     if (event is SseEvent.Connected) {
                         retryDelayMs = 2000L
-                    } else if (event is SseEvent.Disconnected && config.serverUrl == config.lanServerUrl &&
-                        config.publicServerUrl.isNotBlank() && stillOn(config)) {
+                    } else if (event is SseEvent.Disconnected && stillOn(config)) {
                         routeToBackend()
                     }
                 }

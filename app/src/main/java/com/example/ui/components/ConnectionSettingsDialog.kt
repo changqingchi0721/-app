@@ -62,6 +62,7 @@ fun ConnectionSettingsDialog(
     pingResult: PingResult?,
     onDismiss: () -> Unit,
     onTestPing: (String, String) -> Unit,
+    onDiscoverLan: () -> Unit,
     onSave: (lanUrl: String, publicUrl: String, token: String, useDemoMode: Boolean) -> Unit
 ) {
     val colors = KikimoraColors.current
@@ -214,6 +215,17 @@ fun ConnectionSettingsDialog(
                         .fillMaxWidth()
                         .testTag("lan_server_url_input")
                 )
+
+                OutlinedButton(onClick = onDiscoverLan, enabled = !isPinging) {
+                    Text("自动搜索局域网电脑")
+                }
+                if (config.savedLanUrls.isNotEmpty()) {
+                    Text(
+                        "已记忆的局域网地址\n" + config.savedLanUrls.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.narrationText
+                    )
+                }
 
                 OutlinedTextField(
                     value = publicUrl,

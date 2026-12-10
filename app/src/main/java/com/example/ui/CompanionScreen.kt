@@ -608,6 +608,7 @@ fun CompanionScreen(
                 pingResult = uiState.pingResult,
                 onDismiss = viewModel::closeSettings,
                 onTestPing = viewModel::testConnection,
+                onDiscoverLan = viewModel::discoverLan,
                 onSave = viewModel::saveAndConnect
             )
         }

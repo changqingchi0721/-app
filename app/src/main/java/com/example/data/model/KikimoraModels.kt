@@ -165,10 +165,11 @@ data class ConnectionConfig(
     val bedroomLightsOff: Boolean = false,
     val stageOutfit: StageOutfit = StageOutfit.MAID,
     val lanServerUrl: String = "",
-    val publicServerUrl: String = ""
+    val publicServerUrl: String = "",
+    val savedLanUrls: List<String> = emptyList()
 ) {
     val hasEndpoint: Boolean
-        get() = serverUrl.isNotBlank() || lanServerUrl.isNotBlank() || publicServerUrl.isNotBlank()
+        get() = serverUrl.isNotBlank() || lanServerUrl.isNotBlank() || publicServerUrl.isNotBlank() || savedLanUrls.isNotEmpty()
 }
 
 enum class ConnectionStatus {
